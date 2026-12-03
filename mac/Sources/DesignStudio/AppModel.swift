@@ -717,6 +717,19 @@ final class AppModel {
         }
     }
 
+    /// Sync wrote or removed design files: bring the in-memory library in line.
+    func syncApplied(changed: [String], removed: [String]) {
+        for id in removed {
+            projects.removeAll { $0.id == id }
+            if selectedID == id { select(nil) }
+        }
+        for id in changed {
+            guard let p = Store.load(id) else { continue }
+            if let i = projects.firstIndex(where: { $0.id == id }) { projects[i] = p } else { projects.append(p) }
+        }
+        projects.sort { $0.updatedAt > $1.updatedAt }
+    }
+
     /// Designs in the main list (not archived), newest first.
     var activeProjects: [Project] { projects.filter { !$0.isArchived } }
     /// Archived designs, most recently archived first.
@@ -775,6 +788,7 @@ final class AppModel {
         if let from = d.trashedAt, fm.fileExists(atPath: from.path), !fm.fileExists(atPath: dest.path) {
             try? fm.moveItem(at: from, to: dest)
         }
+        SyncEngine.shared.forget(d.project.id)   // undo of a delete: the cloud copy must come back, not be deleted again
         if !fm.fileExists(atPath: dest.path) { Store.save(d.project) }   // Trash was emptied: rewrite from memory
         if !projects.contains(where: { $0.id == d.project.id }) {
             projects.append(d.project)
@@ -1746,6 +1760,50 @@ final class AppModel {
             return true
         default: return false
         }
+    }
+
+    /// The user already agreed to abort running work for this quit, so it isn't asked a second time.
+    var quitApproved = false
+
+    /// Before quitting: warns when Claude is still working, an export is running or sync is in progress, because quitting
+    /// stops all of that. false = keep the app open.
+    func confirmQuitWhileBusy() -> Bool {
+        var lines: [String] = []
+        var titles: [String] = []
+
+        let working = runs.keys.sorted()
+        if !working.isEmpty {
+            let names = working.compactMap { id in projects.first(where: { $0.id == id })?.name }
+            let list = names.prefix(2).map { "“\($0)”" }.joined(separator: " and ")
+            let more = names.count > 2 ? " and \(names.count - 2) more" : ""
+            lines.append(working.count == 1
+                ? "Claude is still working on \(list.isEmpty ? "a design" : list). That work will be aborted."
+                : "Claude is still working on \(working.count) designs (\(list)\(more)). That work will be aborted.")
+            titles.append("Claude is still working")
+        }
+        if !exports.isEmpty {
+            lines.append(exports.count == 1 ? "An export is still running and will be cancelled." : "\(exports.count) exports are still running and will be cancelled.")
+            titles.append("an export is still running")
+        }
+        if SyncEngine.shared.syncing {
+            lines.append("Sync is still running. It stops now and picks up again the next time you open Design Studio.")
+            titles.append("sync is still running")
+        }
+        guard !lines.isEmpty, !quitApproved else { return true }   // already confirmed (e.g. when the window was closed)
+
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = titles.count == 1 ? titles[0].prefix(1).uppercased() + titles[0].dropFirst() : "Design Studio is still busy"
+        a.informativeText = lines.joined(separator: "\n\n")
+        a.addButton(withTitle: "Keep Working")                  // default: stay
+        let quit = a.addButton(withTitle: "Quit and Abort")
+        quit.hasDestructiveAction = true
+        guard a.runModal() == .alertSecondButtonReturn else { return false }
+        quitApproved = true
+
+        // Stop everything cleanly so no Claude process is left running behind the closed app.
+        for run in runs.values { run.runner?.cancel(); run.variationRunners.forEach { $0.cancel() }; run.task?.cancel() }
+        return true
     }
 
     /// Set by the app so the delegate can ask before quitting.

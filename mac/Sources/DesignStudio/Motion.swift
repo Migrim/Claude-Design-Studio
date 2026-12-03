@@ -161,6 +161,16 @@ enum Motion {
     })();
     """#
 
+    /// The stage's size (data-width × data-height; 1920×1080 when not given).
+    static func stageSize(of html: String) -> CGSize {
+        func num(_ attr: String) -> CGFloat? {
+            guard let r = html.range(of: #"data-\#(attr)\s*=\s*["']?(\d+)"#, options: .regularExpression) else { return nil }
+            return Double(html[r].filter(\.isNumber)).map { CGFloat($0) }
+        }
+        let w = num("width") ?? 1920, h = num("height") ?? 1080
+        return CGSize(width: max(w, 1), height: max(h, 1))
+    }
+
     /// The design with the player added (inserted right after the doctype, so it also works while the document is
     /// still being streamed and isn't closed yet).
     static func wrap(_ html: String, mode: Mode = .player(native: true)) -> String {

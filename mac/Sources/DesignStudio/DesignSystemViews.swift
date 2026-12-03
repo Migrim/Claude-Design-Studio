@@ -272,6 +272,8 @@ struct LibraryCard: View {
     var isSelected: Bool
     var action: () -> Void
     @State private var hover = false
+    /// The pointer has rested on the card long enough to start its live preview.
+    @State private var live = false
 
     private var creator: String {
         account.user?.displayName ?? UserProfile.name
@@ -311,9 +313,16 @@ struct LibraryCard: View {
             }
             .contentShape(Rectangle())
             .animation(.easeOut(duration: 0.15), value: hover)
+            .animation(.easeOut(duration: 0.25), value: live)
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
+        .task(id: hover) {   // rest on a card for a moment before its live preview starts (cancelled when the pointer leaves)
+            if hover, !selecting {
+                try? await Task.sleep(for: .milliseconds(350))
+                if !Task.isCancelled { live = true }
+            } else { live = false }
+        }
     }
 
     private func byline(truncate: Bool) -> some View {
@@ -353,9 +362,21 @@ struct LibraryCard: View {
                 ZStack(alignment: .topLeading) {
                     if let v = p.versions.last {
                         // A still image of the design (rendered in the background, placeholder until then).
-                        ThumbnailView(html: model.thumbnailHTML(v, for: p), deck: p.isDeck)
+                        // A motion piece is shown at its own stage shape: filling the card when that is close to the card's
+                        // shape (16:9), otherwise whole on a dark backdrop, so it is always easy to see.
+                        let stage = p.isMotion ? Motion.stageSize(of: v.html) : CGSize(width: 1280, height: 800)
+                        let cover = !p.isMotion || abs((stage.width / stage.height) / (16.0 / 10.0) - 1) < 0.25
+                        let backdrop: Color? = p.isMotion ? Color(red: 0.055, green: 0.055, blue: 0.063) : nil
+                        ThumbnailView(html: model.thumbnailHTML(v, for: p), viewport: stage, alignment: p.isMotion ? .center : .top,
+                                      deck: p.isDeck, fill: cover, backdrop: backdrop)
                             .frame(width: g.size.width, height: g.size.height)
                             .allowsHitTesting(false)
+                        // While hovered: the real page, faded in over the still once it has rendered (not for decks).
+                        if live && !p.isDeck {
+                            HoverLivePreview(html: p.isMotion ? Motion.wrap(model.render(v), mode: .player(native: true)) : model.render(v),
+                                             viewport: stage, cover: cover, centered: p.isMotion, backdrop: backdrop)
+                                .transition(.opacity)
+                        }
                     } else {
                         let generating = model.isRunning(p.id)
                         LinearGradient(colors: [Color.appAccent.opacity(0.10), Color.appAccent.opacity(0.03)],

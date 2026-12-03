@@ -661,6 +661,7 @@ struct AccountsSettings: View {
     var body: some View {
         Form {
             oneAuth
+            SyncSettingsSection()
             Section {
                 HStack(spacing: 12) {
                     if gh.connected, let url = gh.avatar { GitHubAvatar(url: url, size: 32) } else { GitHubMark() }

@@ -207,7 +207,9 @@ enum Store {
         let fm = FileManager.default
         let icloud = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
         let base: URL
-        if fm.fileExists(atPath: icloud.path) {
+        if let o = ProcessInfo.processInfo.environment["DESIGN_STUDIO_DATA"], !o.isEmpty {   // tests: a folder of their own
+            base = URL(fileURLWithPath: o).appendingPathComponent("designs")
+        } else if fm.fileExists(atPath: icloud.path) {
             base = icloud.appendingPathComponent("Design Studio")
         } else {
             base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Design Studio")
@@ -261,14 +263,19 @@ enum Store {
         p.ensureVersionNumbers()
         guard let data = try? JSONEncoder().encode(p) else { return }
         try? data.write(to: url(p.id), options: .atomic)
+        syncChanged()
     }
 
-    static func delete(_ id: String) { try? FileManager.default.removeItem(at: url(id)) }
+    static func delete(_ id: String) { try? FileManager.default.removeItem(at: url(id)); syncChanged() }
+
+    /// Tells sync that something on disk changed (it waits for things to settle before uploading).
+    static func syncChanged() { Task { @MainActor in SyncEngine.shared.noteChanged() } }
 
     /// Moves the design file to the Trash and returns where it went (so it can be restored).
     static func trash(_ id: String) -> URL? {
         var out: NSURL?
         try? FileManager.default.trashItem(at: url(id), resultingItemURL: &out)
+        syncChanged()
         return out as URL?
     }
 }

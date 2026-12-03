@@ -1,3 +1,4 @@
+import WebKit
 import PDFKit
 import SwiftUI
 import AppKit
@@ -7,13 +8,20 @@ struct DesignStudioApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
     @State private var showSplash = Prefs.showSplash
-    @State private var toolbarHidden = Prefs.showSplash
+    @State private var uiHidden = Prefs.showSplash
 
     var body: some Scene {
-        WindowGroup("Design Studio") {
+        WindowGroup("Design Studio", id: "main") {
             ZStack {
                 ContentView()
                     .environment(model)
+                    // Rendered under the solid splash layer, which then fades off it. No .blur here: while blurred, the
+                    // sidebar list lays out without its titlebar inset and visibly jumps down when the blur ends.
+                    .background(Color(nsColor: .windowBackgroundColor))   // the UI relies on the window fill, which is clear during the splash
+                    .opacity(uiHidden ? 0 : 1)
+                    .animation(.easeOut(duration: 0.15), value: uiHidden)
+                    .background(WindowCloseGuard())
+                    .background(OpenWindowCapture())
                     .onAppear { AppModel.shared = model }
                     .onKeyPress(.escape) {
                         if model.commenting { model.commenting = false; return .handled }
@@ -29,14 +37,17 @@ struct DesignStudioApp: App {
                         if model.focusedComment != nil, model.leftPanel == .comments { model.focusedComment = nil; return .handled }
                         return .ignored
                     }
-                if showSplash {
-                    SplashView(onLeaving: { toolbarHidden = false }, onFinished: { showSplash = false })
-                        .transition(.identity)
-                }
+                    // An overlay (not a ZStack sibling): its ignoresSafeArea must not change how the UI itself is laid out,
+                    // or the sidebar and content jump down by the toolbar height when the splash is removed.
+                    .overlay {
+                        if showSplash {
+                            SplashView(onReveal: { uiHidden = false }, onFinished: { showSplash = false })
+                                .transition(.identity)
+                        }
+                    }
             }
-            .toolbarVisibility(toolbarHidden ? .hidden : .automatic, for: .windowToolbar)
             .tint(Color.appAccent)
-            .onAppear { RunAlerts.open = { [weak model] pid in model?.select(pid) }; model.applyLaunchPage(); model.describeExistingDesigns(); model.loadOffloadedDesigns(); CodebaseImporter.removeOrphans(); Workspace.removeOrphans(); ThumbnailStore.trimDiskCache() }
+            .onAppear { RunAlerts.open = { [weak model] pid in model?.select(pid) }; SyncEngine.shared.attach(model); model.applyLaunchPage(); model.describeExistingDesigns(); model.loadOffloadedDesigns(); CodebaseImporter.removeOrphans(); Workspace.removeOrphans(); ThumbnailStore.trimDiskCache() }
             .background(WindowFrameAutosave(name: "DesignStudioMainWindow"))
             .claudeSignInSheet(inSettings: false)
         }
@@ -150,11 +161,191 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if CommandLine.arguments.contains("--settingstest") { NSApp.setActivationPolicy(.accessory); SettingsTest.run(); return }
         if CommandLine.arguments.contains("--sitetest") { NSApp.setActivationPolicy(.accessory); SiteTest.run(); return }
+        if CommandLine.arguments.contains("--quittest") { NSApp.setActivationPolicy(.regular); runQuitTest(); return }
+        if CommandLine.arguments.contains("--closetest") { NSApp.setActivationPolicy(.regular); runCloseTest(); return }
+        if CommandLine.arguments.contains("--synctest") { NSApp.setActivationPolicy(.accessory); SyncTest.run(); return }
         if CommandLine.arguments.contains("--decktest") { NSApp.setActivationPolicy(.accessory); runDeckTest(); return }
+        if CommandLine.arguments.contains("--hovertest") { NSApp.setActivationPolicy(.accessory); runHoverTest(); return }
+        if CommandLine.arguments.contains("--windowtest") { runWindowTest() }
         NSApp.setActivationPolicy(.regular)
         applyTheme()
         OneAuthAccount.shared.start()   // refresh the signed-in account now and every 6 hours
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// `Design Studio --hovertest`: shows a page through the Library's hover preview in a hidden window and checks it
+    /// renders at the full 1280 px viewport, becomes ready, and is unloaded when the preview goes away.
+    private func runHoverTest() {
+        setvbuf(stdout, nil, _IONBF, 0)
+        MainActor.assumeIsolated {
+            let html = "<!doctype html><title>hover-ok</title><body style='margin:0;background:#c0392b'><h1 style='color:#fff;font:700 80px system-ui'>Hover preview</h1>"
+            let win = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 320, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+            win.isReleasedWhenClosed = false
+            let web = HoverPreviewHost.shared.web
+            Task { @MainActor in
+                // 1) through the same view the Library card uses, at card size
+                let t0 = Date()
+                win.contentView = NSHostingView(rootView: HoverLivePreview(html: html).frame(width: 320, height: 200))
+                win.orderBack(nil)
+                var title = ""
+                while title != "hover-ok" && Date().timeIntervalSince(t0) < 8 {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    title = (try? await web.evaluateJavaScript("document.title") as? String) ?? ""
+                }
+                let size = (try? await web.evaluateJavaScript("window.innerWidth + 'x' + window.innerHeight") as? String) ?? "?"
+                let cfg = WKSnapshotConfiguration(); cfg.snapshotWidth = 64
+                let img = try? await web.takeSnapshot(configuration: cfg)
+                var red = false
+                if let t = img?.tiffRepresentation, let rep = NSBitmapImageRep(data: t), let c = rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh - 4)?.usingColorSpace(.sRGB) {
+                    red = c.redComponent > 0.6 && c.greenComponent < 0.4
+                }
+                let loaded = title == "hover-ok"
+                print("1) loaded in card view after \(Int(Date().timeIntervalSince(t0) * 1000)) ms: \(loaded) | viewport \(size) | page pixels render: \(red)")
+
+                // 2) the card goes away: the preview must unload and detach
+                win.contentView = NSView()
+                try? await Task.sleep(for: .milliseconds(600))
+                let after = (try? await web.evaluateJavaScript("document.title") as? String) ?? "?"
+                print("2) after removal: attached=\(web.superview != nil), title='\(after)' (empty = unloaded)")
+
+                // 3) the readiness callback (this is what starts the fade-in)
+                var ready = false
+                let t1 = Date()
+                HoverPreviewHost.shared.load(html, dark: false) { ready = true }
+                while !ready && Date().timeIntervalSince(t1) < 8 { try? await Task.sleep(for: .milliseconds(50)) }
+                print("3) ready callback fired after \(Int(Date().timeIntervalSince(t1) * 1000)) ms: \(ready)")
+
+                // 4) a newer load cancels the older one's callback
+                var staleFired = false
+                HoverPreviewHost.shared.load(html, dark: false) { staleFired = true }
+                HoverPreviewHost.shared.unload()
+                try? await Task.sleep(for: .seconds(1.5))
+                print("4) cancelled load did not fire: \(!staleFired)")
+
+                // 5) a motion design: stage size is read, the player fits it to a viewport of its own shape, and it plays
+                let motionHTML = "<!doctype html><title>motion-ok</title><section class='stage' data-width='1080' data-height='1920' data-duration='4' style='background:#2c3e50'><div class='box' style='width:200px;height:200px;background:#e67e22;animation:slide 4s linear infinite'></div></section><style>@keyframes slide{from{transform:translateX(0)}to{transform:translateX(600px)}}</style>"
+                let stage = Motion.stageSize(of: motionHTML)
+                let vp = CGSize(width: 1080, height: 1920)
+                var mready = false
+                // a page only animates in a window that is on screen: use a tiny, almost transparent one
+                let live = NSWindow(contentRect: NSRect(x: 4, y: 4, width: 48, height: 48), styleMask: .borderless, backing: .buffered, defer: false)
+                live.isReleasedWhenClosed = false; live.alphaValue = 0.02; live.ignoresMouseEvents = true; live.level = .floating
+                let box = NSView(frame: NSRect(x: 0, y: 0, width: 48, height: 48)); box.wantsLayer = true; box.layer?.masksToBounds = true
+                web.removeFromSuperview(); web.frame = NSRect(origin: .zero, size: vp); box.addSubview(web)
+                live.contentView = box; live.orderFrontRegardless()
+                HoverPreviewHost.shared.load(Motion.wrap(motionHTML, mode: .player(native: true)), dark: false) { mready = true }
+                let t2 = Date()
+                while !mready && Date().timeIntervalSince(t2) < 8 { try? await Task.sleep(for: .milliseconds(50)) }
+                let scale = (try? await web.evaluateJavaScript("getComputedStyle(document.documentElement).getPropertyValue('--ds-scale')") as? String) ?? "?"
+                let t_a = (try? await web.evaluateJavaScript("document.getAnimations()[0] ? document.getAnimations()[0].currentTime : -1") as? Double) ?? -1
+                try? await Task.sleep(for: .milliseconds(700))
+                let t_b = (try? await web.evaluateJavaScript("document.getAnimations()[0] ? document.getAnimations()[0].currentTime : -1") as? Double) ?? -1
+                let playing = t_b > t_a + 200 || (t_b >= 0 && t_b < t_a)   // advancing (or just looped)
+                print("5) motion stage read as \(Int(stage.width))x\(Int(stage.height)) | player scale at its own viewport: \(scale) | animation playing: \(playing) (\(Int(t_a)) -> \(Int(t_b)) ms)")
+                HoverPreviewHost.shared.unload(); live.orderOut(nil)
+                let motionOK = stage == CGSize(width: 1080, height: 1920) && Double(scale.trimmingCharacters(in: .whitespaces)).map { abs($0 - 1) < 0.01 } == true && playing
+                exit(loaded && red && size == "1280x800" && after.isEmpty && ready && !staleFired && motionOK ? 0 : 1)
+            }
+        }
+    }
+
+    /// `Design Studio --windowtest`: launches normally, then closes the app's REAL window while a run is pretended, and
+    /// prints what happened (the window's delegate, whether it stayed open).
+    private func runWindowTest() {
+        setvbuf(stdout, nil, _IONBF, 0)   // show progress even if the test has to be killed
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            MainActor.assumeIsolated {
+                for x in NSApp.windows { print("window '\(x.title)' visible=\(x.isVisible) delegate=\(String(describing: x.delegate.map { type(of: $0) })) class=\(type(of: x))") }
+                guard let w = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { print("no main window"); exit(2) }
+                guard let m = AppModel.shared else { print("AppModel.shared is nil"); exit(2) }
+                m.runs["x"] = LiveRun(pid: "x")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
+                guard let red = w.standardWindowButton(.closeButton) else { print("no close button"); exit(2) }
+                print("close button: target=\(String(describing: red.target.map { type(of: $0) })) action=\(String(describing: red.action))")
+                red.performClick(nil)   // what clicking the red button does
+                print("after clicking the red button with a run pretended: window visible = \(w.isVisible)")
+                // and with nothing running it must close
+                m.runs = [:]
+                red.performClick(nil)
+                print("after clicking it again with nothing running: window visible = \(w.isVisible)")
+                // window is gone and Claude is "working": a quit starts, the user answers Keep Working -> the window must return
+                m.runs["x"] = LiveRun(pid: "x"); m.quitApproved = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
+                NSApp.terminate(nil)
+                print("app still running after Cmd+Q + Keep Working")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    let back = NSApp.windows.filter { $0.isVisible && $0.canBecomeMain && $0.styleMask.contains(.titled) }
+                    print("window brought back: \(!back.isEmpty) (\(back.map { $0.title }))")
+                    exit(0)
+                }
+            }
+        }
+    }
+
+    /// `Design Studio --closetest`: closes a window that has the close guard, first while Claude is "working" (answering
+    /// Keep Working), then while idle, and prints whether the window stayed open / closed and the original delegate still hears of it.
+    private func runCloseTest() {
+        MainActor.assumeIsolated {
+            final class Original: NSObject, NSWindowDelegate { var willClose = false; func windowWillClose(_ n: Notification) { willClose = true } }
+            let m = AppModel(); AppModel.shared = m
+            var p = Project.new(name: "Mood App Product Sheet"); p.id = "a"
+            m.projects = [p]; m.runs["a"] = LiveRun(pid: "a")
+            let original = Original()
+            let w = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 400, height: 300), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.delegate = original
+            w.makeKeyAndOrderFront(nil)
+            let guardRef = CloseGuard.install(on: w)
+            _ = guardRef
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { NSApp.stopModal(withCode: .alertFirstButtonReturn) }   // "Keep Working"
+            for x in NSApp.windows where x !== w { x.orderOut(nil) }   // the app's own window is open in a test run: make ours the last one
+            w.performClose(nil)
+            print("1) busy, Keep Working -> window still open: \(w.isVisible)")
+            m.runs = [:]
+            w.performClose(nil)
+            print("2) idle -> window closed: \(!w.isVisible), original delegate still notified: \(original.willClose)")
+            // 3) busy again, answer "Quit and Abort": the window closes, and the quit that follows doesn't ask again
+            let w2 = NSWindow(contentRect: NSRect(x: 220, y: 220, width: 400, height: 300), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            w2.isReleasedWhenClosed = false; w2.makeKeyAndOrderFront(nil)
+            let guard2 = CloseGuard.install(on: w2); _ = guard2
+            m.runs["a"] = LiveRun(pid: "a"); m.quitApproved = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { NSApp.stopModal(withCode: .alertSecondButtonReturn) }
+            w2.performClose(nil)
+            let askedAgain = !m.confirmQuitWhileBusy()   // would block on a dialog if it asked; returns immediately when approved
+            print("3) busy, Quit and Abort -> window closed: \(!w2.isVisible), quit not asked again: \(!askedAgain)")
+            exit(w.isVisible || w2.isVisible || askedAgain ? 1 : 0)
+        }
+    }
+
+    /// `Design Studio --quittest <out.png>`: pretends a design is being worked on and an export is running, shows the real
+    /// "still busy" dialog, saves a picture of it and answers "Keep Working".
+    private func runQuitTest() {
+        MainActor.assumeIsolated {
+        let out = CommandLine.arguments.drop { $0 != "--quittest" }.dropFirst().first ?? "/tmp/quit-dialog.png"
+        let m = AppModel()
+        var a = Project.new(name: "Mood App Product Sheet"), b = Project.new(name: "Glassy Spark Icon")
+        a.id = "a"; b.id = "b"
+        m.projects = [a, b]
+        m.runs["a"] = LiveRun(pid: "a"); m.runs["b"] = LiveRun(pid: "b")
+        m.exports["a"] = "Exporting…"
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            if let w = NSApp.modalWindow {
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                p.arguments = ["-x", "-o", "-l", String(w.windowNumber), out]
+                try? p.run(); p.waitUntilExit()
+                func texts(_ v: NSView) -> [String] {
+                    (v as? NSTextField).map { [$0.stringValue] }.map { $0.filter { !$0.isEmpty } }.map { $0 } ?? v.subviews.flatMap(texts)
+                }
+                func buttons(_ v: NSView) -> [String] { (v as? NSButton).map { [$0.title] } ?? v.subviews.flatMap(buttons) }
+                if let c = w.contentView { print("TEXT:", texts(c)); print("BUTTONS:", buttons(c)) }
+            } else { print("no dialog") }
+            NSApp.stopModal(withCode: .alertFirstButtonReturn)
+        }
+        let quit = m.confirmQuitWhileBusy()
+        print("quit allowed: \(quit)")
+        exit(quit ? 1 : 0)
+            }
     }
 
     /// `Design Studio --selftest [model] [effort]`: runs one generation through the real runner and prints progress.
@@ -755,8 +946,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     /// Test runs have no real window (only offscreen render windows that come and go), so they must not quit when one closes.
+    /// Opens the app's window again if none is on screen (after "Keep Working" in a quit that started by closing it).
+    @MainActor static func reopenWindowIfNone() {
+        let open = NSApp.windows.contains { $0.isVisible && $0.canBecomeMain && $0.styleMask.contains(.titled) }
+        guard !open else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        openMainWindow?()
+    }
+
+    /// SwiftUI's "open the main window" action, saved while the window exists so AppKit code can call it later.
+    @MainActor static var openMainWindow: (() -> Void)?
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if let m = AppModel.shared, !m.confirmLeaveCode() { return .terminateCancel }
+        if let m = AppModel.shared, !m.confirmLeaveCode() { AppDelegate.reopenWindowIfNone(); return .terminateCancel }
+        if let m = AppModel.shared, !m.confirmQuitWhileBusy() { AppDelegate.reopenWindowIfNone(); return .terminateCancel }   // (skipped when already confirmed at the window)
         ClaudeAuth.shared.cancel()   // don't leave a sign-in command waiting
         return .terminateNow
     }

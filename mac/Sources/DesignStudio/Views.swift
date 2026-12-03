@@ -171,7 +171,22 @@ struct SidebarView: View {
         renamingID = nil
     }
 
+    /// The list ends where the footer begins, so nothing scrolls underneath it and both sit on the same sidebar background.
     var body: some View {
+        VStack(spacing: 0) {
+            sidebarList
+                .mask {   // rows fade out at the bottom instead of being cut off hard
+                    VStack(spacing: 0) {
+                        Rectangle()
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14)
+                    }
+                }
+            SyncStatusLine()
+            SidebarFooter()
+        }
+    }
+
+    @ViewBuilder private var sidebarList: some View {
         let selection = Binding<String?>(
             get: { model.selectedID },
             set: { model.select($0) }
@@ -204,7 +219,6 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .contextMenu { Button("New Project…") { promptNewFolder() } }   // right-click on empty space
-        .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter() }
         .overlay {
             if model.activeProjects.isEmpty && model.folders.isEmpty && !archiveExpanded {
                 Text(model.projects.isEmpty ? "No designs yet" : "All designs are archived").font(.callout).foregroundStyle(.tertiary)

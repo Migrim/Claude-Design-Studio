@@ -161,6 +161,9 @@ struct ThumbnailView: View {
     var alignment: Alignment = .top
     /// `html` is a deck (the design's HTML without the deck runtime): show its first slide.
     var deck = false
+    /// true: the image covers the view (may crop); false: the whole image is shown on `backdrop`.
+    var fill = true
+    var backdrop: Color? = nil
     @State private var store = ThumbnailStore.shared
     @Environment(\.colorScheme) private var scheme
 
@@ -169,13 +172,15 @@ struct ThumbnailView: View {
         let key = ThumbnailStore.key(html, size: viewport, dark: dark, deck: deck)
         GeometryReader { g in
             ZStack {
+                if let backdrop { backdrop }
                 if let img = store.images[key] {
-                    Image(nsImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: g.size.width, height: g.size.height, alignment: deck ? .center : alignment)
-                        .clipped()
-                        .transition(.opacity)
+                    Group {
+                        if fill { Image(nsImage: img).resizable().scaledToFill() }
+                        else { Image(nsImage: img).resizable().scaledToFit() }
+                    }
+                    .frame(width: g.size.width, height: g.size.height, alignment: deck ? .center : alignment)
+                    .clipped()
+                    .transition(.opacity)
                 } else {
                     ThumbnailPlaceholder()
                         .transition(.opacity)

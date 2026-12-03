@@ -270,8 +270,21 @@ struct PagePager: View {
                 .disabled(i >= n - 1).help("Next page (→)")
         }
         .buttonStyle(.borderless)
+        .foregroundStyle(.primary)
         .padding(.horizontal, 6)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.separator))
+        .modifier(PagerGlass())
+    }
+}
+
+/// Liquid Glass capsule on macOS 26+, the old material pill before that.
+private struct PagerGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.separator))
+        }
     }
 }

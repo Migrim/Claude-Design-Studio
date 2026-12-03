@@ -125,6 +125,11 @@ enum OneAuthAPI {
         case "rate_limited": "Too many attempts, try again in a few minutes."
         case "not_configured": "One-Auth isn't configured in this build (missing API key or product). See mac/oneauth.env."
         case "network": "Couldn't reach One-Auth. Check your connection."
+        case "signed_out": "Sign in with One-Auth to sync."
+        case "quota_exceeded": "Your cloud storage is full. Delete old designs from the cloud (Settings → Accounts) or upgrade."
+        case "file_too_large": "A design is too large to sync."
+        case "server_full": "The sync server is full right now. Try again later."
+        case "wrong_product": "This account token isn't for Design Studio. Please sign in again."
         default: "One-Auth returned an error (\(reason))."
         }
     }
@@ -477,43 +482,118 @@ struct AccountPopover: View {
     var licenseLine: String
     var close: () -> Void
     @State private var account = OneAuthAccount.shared
+    @State private var sync = SyncEngine.shared
+
+    private var syncProblem: Bool { sync.problemMessage != nil }
 
     var body: some View {
-        VStack(spacing: 14) {
-            VStack(spacing: 8) {
-                AccountAvatar(user: user, size: 56)
-                VStack(spacing: 2) {
-                    Text(user.displayName).font(.system(size: 14, weight: .semibold))
-                    if !user.company.isEmpty { Text(user.company).font(.system(size: 12)).foregroundStyle(.secondary) }
-                    Text(user.email).font(.system(size: 11.5)).foregroundStyle(.secondary).textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                AccountAvatar(user: user, size: 40)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(user.displayName).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
+                    Text(user.email).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 }
-                .multilineTextAlignment(.center)
+                Spacer(minLength: 0)
             }
-            Label(licenseLine, systemImage: account.licenseValid == false ? "exclamationmark.triangle.fill" : "checkmark.seal")
-                .font(.system(size: 11.5))
-                .foregroundStyle(account.licenseValid == false ? Color.orange : Color.secondary)
+            if account.licenseValid == false {
+                Label(licenseLine, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5)).foregroundStyle(.orange)
+            }
+            if sync.enabled { syncCard }
             Divider()
-            VStack(spacing: 6) {
-                Button {
-                    Task { await account.refresh() }
-                } label: {
-                    HStack {
-                        Text("Refresh Account")
-                        if account.refreshing { Spacer(); ProgressView().controlSize(.small) }
+            VStack(spacing: 1) {
+                SettingsLink { PopoverRowLabel(title: "Account Settings…", icon: "gearshape") }
+                    .buttonStyle(.plain)
+                    .simultaneousGesture(TapGesture().onEnded { UserDefaults.standard.set("Accounts", forKey: "settingsPane"); close() })
+                if sync.enabled {
+                    PopoverRow(title: "Sync Now", icon: "arrow.triangle.2.circlepath", busy: sync.syncing) {
+                        Task { await account.refresh(); await sync.syncNow() }
                     }
-                    .frame(maxWidth: .infinity)
+                    .disabled(sync.syncing)
+                } else {
+                    PopoverRow(title: "Refresh Account", icon: "arrow.clockwise", busy: account.refreshing) {
+                        Task { await account.refresh() }
+                    }
                 }
-                Button { NSWorkspace.shared.open(OneAuthConfig.dashboardURL); close() } label: {
-                    Text("Manage Account…").frame(maxWidth: .infinity)
+                PopoverRow(title: "Manage Account…", icon: "person.crop.circle") {
+                    NSWorkspace.shared.open(OneAuthConfig.dashboardURL); close()
                 }
-                Button(role: .destructive) { close(); account.signOut() } label: {
-                    Text("Sign Out").frame(maxWidth: .infinity)
+                Divider().padding(.vertical, 4)
+                PopoverRow(title: "Sign Out", icon: "rectangle.portrait.and.arrow.right", destructive: true) {
+                    close(); account.signOut()
                 }
             }
-            .controlSize(.large)
         }
-        .padding(18)
-        .frame(width: 250)
+        .padding(12)
+        .frame(width: 270)
+    }
+
+    /// Plan, last sync and storage in three tight lines.
+    private var syncCard: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                if let u = sync.usage { PlanBadge(tier: u.tier) }
+                if syncProblem {
+                    Label("Sync problem", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5)).foregroundStyle(Color.orange).lineLimit(1)
+                } else {
+                    Text(sync.syncing ? "Syncing…"
+                         : sync.lastSync.map { "Synced \($0.formatted(.relative(presentation: .named)))" } ?? "Sync on")
+                        .font(.system(size: 11.5)).foregroundStyle(Color.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if let u = sync.usage {
+                    Text("\(SyncSettingsSection.size(u.used)) of \(SyncSettingsSection.size(u.limit))")
+                        .font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }
+            if let u = sync.usage {
+                ProgressView(value: Double(min(u.used, u.limit)), total: Double(max(u.limit, 1)))
+            }
+            if let m = sync.problemMessage {
+                Text(m).font(.system(size: 11)).foregroundStyle(Color.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 8)   // lines up with the rows below
+    }
+}
+
+/// A menu-style row: icon and title, highlighted on hover.
+private struct PopoverRowLabel: View {
+    var title: String
+    var icon: String
+    var busy = false
+    var destructive = false
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon).font(.system(size: 12.5)).frame(width: 16)
+                .foregroundStyle(destructive ? Color.red : Color.secondary)
+            Text(title).font(.system(size: 13)).foregroundStyle(destructive ? Color.red : Color.primary)
+            Spacer(minLength: 0)
+            if busy { ProgressView().controlSize(.small) }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(hover ? 0.08 : 0)))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+    }
+}
+
+private struct PopoverRow: View {
+    var title: String
+    var icon: String
+    var busy = false
+    var destructive = false
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) { PopoverRowLabel(title: title, icon: icon, busy: busy, destructive: destructive) }
+            .buttonStyle(.plain)
     }
 }
 

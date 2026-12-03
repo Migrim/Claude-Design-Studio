@@ -11,14 +11,15 @@ var appVersionLabel: String {
 /// Launch splash: the ASCII logo resolves out of a blur line by line behind a soft diagonal wipe,
 /// one colour glint crosses it, then everything blurs away into the app.
 struct SplashView: View {
-    var onLeaving: () -> Void = {}
+    var onReveal: () -> Void = {}    // UI starts to come into focus, after the layout has settled
     var onFinished: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var linesIn = false     // per-line blur reveal (staggered)
     @State private var wipe: CGFloat = 0   // 0 → 1 soft diagonal mask edge
     @State private var sweep: CGFloat = 0  // 0 → 1 moves the glint across
     @State private var footer = false
-    @State private var leaving = false
+    @State private var dissolving = false  // phase 1: glass turns solid, logo dissolves
+    @State private var leaving = false      // phase 2: the solid layer fades off the finished UI
 
     private static let lines = brandBanner.components(separatedBy: "\n")
     private static let font = Font.system(size: 9.5, design: .monospaced)
@@ -91,7 +92,10 @@ struct SplashView: View {
 
     var body: some View {
         ZStack {
-            Color(nsColor: .windowBackgroundColor)
+            // Dropped (instantly) once the solid layer fully covers it: SwiftUI opacity can't fade a behind-window blur,
+            // so leaving it in would show the desktop again while the solid layer fades off.
+            if !leaving { SplashGlass().transition(.identity) }
+            Color(nsColor: .windowBackgroundColor).opacity(dissolving ? 1 : 0)
             ZStack {
                 logo(animated: true)
                     .foregroundStyle(Color.primary.opacity(0.88))
@@ -106,14 +110,15 @@ struct SplashView: View {
                     }
                     .mask(wipeMask)
             }
-            .scaleEffect(leaving ? 1.06 : 1)
-            .blur(radius: leaving ? 12 : 0)
+            .scaleEffect(dissolving ? 1.06 : 1)
+            .blur(radius: dissolving ? 12 : 0)
+            .opacity(dissolving ? 0 : 1)
 
             Text(appVersionLabel)
                 .font(.system(size: 11, weight: .medium).monospacedDigit())
                 .foregroundStyle(.tertiary)
                 .blur(radius: footer ? 0 : 6)
-                .opacity(footer ? 1 : 0)
+                .opacity(footer && !dissolving ? 1 : 0)
                 .padding(.trailing, 18).padding(.bottom, 14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         }
@@ -127,8 +132,8 @@ struct SplashView: View {
         if reduceMotion {
             linesIn = true; wipe = 1; footer = true
             try? await Task.sleep(for: .milliseconds(1200))
-            onLeaving()
-            withAnimation(.easeOut(duration: 0.3)) { leaving = true }
+            onReveal()
+            withAnimation(.easeOut(duration: 0.3)) { dissolving = true; leaving = true }
             try? await Task.sleep(for: .milliseconds(320))
             onFinished(); return
         }
@@ -139,9 +144,55 @@ struct SplashView: View {
         try? await Task.sleep(for: .milliseconds(1000))
         withAnimation(.easeInOut(duration: 1.3)) { sweep = 1 }
         try? await Task.sleep(for: .milliseconds(1400))
-        onLeaving()
-        withAnimation(.easeIn(duration: 0.55)) { leaving = true }
-        try? await Task.sleep(for: .milliseconds(570))
+        withAnimation(.easeInOut(duration: 0.5)) { dissolving = true }
+        try? await Task.sleep(for: .milliseconds(520))
+        onReveal()   // the UI (already laid out, toolbar included) comes into focus under the solid layer
+        withAnimation(.easeInOut(duration: 0.7)) { leaving = true }
+        try? await Task.sleep(for: .milliseconds(730))
         onFinished()
+    }
+}
+
+
+/// Translucent splash backdrop: blurs whatever is behind the window, and makes the window itself
+/// non-opaque while the splash is up (restored when it goes away).
+private struct SplashGlass: NSViewRepresentable {
+    func makeNSView(context: Context) -> GlassView {
+        let v = GlassView()
+        v.material = .underWindowBackground
+        v.blendingMode = .behindWindow
+        v.state = .active
+        return v
+    }
+    func updateNSView(_ v: GlassView, context: Context) {}
+    static func dismantleNSView(_ v: GlassView, coordinator: ()) { v.restoreWindow() }
+
+    final class GlassView: NSVisualEffectView {
+        private weak var tinted: NSWindow?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let w = window, tinted == nil {
+                tinted = w
+                // The toolbar stays in the layout (so nothing shifts later) but is invisible until the reveal.
+                Self.titlebar(of: w)?.alphaValue = 0
+                w.isOpaque = false
+                w.backgroundColor = .clear
+            } else if window == nil {
+                restoreWindow()
+            }
+        }
+        /// The main window is always opaque with the standard background outside the splash.
+        func restoreWindow() {
+            guard let w = tinted else { return }
+            w.isOpaque = true
+            w.backgroundColor = .windowBackgroundColor
+            tinted = nil
+            if let bar = Self.titlebar(of: w) {
+                NSAnimationContext.runAnimationGroup { $0.duration = 0.6; bar.animator().alphaValue = 1 }
+            }
+        }
+        private static func titlebar(of w: NSWindow) -> NSView? {
+            w.standardWindowButton(.closeButton)?.superview?.superview
+        }
     }
 }
