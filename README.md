@@ -4,7 +4,7 @@ A native macOS app for making designs with Claude. You describe what you want, C
 
 It can make prototypes, presentations, wireframes, documents, flyers and motion pieces. Results export to PDF, a zipped HTML project, or PowerPoint.
 
-It runs on top of the [Claude Code](https://docs.claude.com/en/docs/claude-code) CLI, so you need that installed and signed in.
+It runs on top of the [Claude Code](https://docs.claude.com/en/docs/claude-code) CLI
 
 ![Home screen](docs/screenshots/home.png)
 
