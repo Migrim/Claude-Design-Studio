@@ -1,0 +1,31 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Swift Package Manager / Xcode build output
+.build/
+mac/.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
+xcuserdata/
+
+# Secrets: One-Auth app identifier and product id (copy oneauth.env.example to oneauth.env)
+mac/oneauth.env
+*.env
+!*.env.example
+
+# Per-machine build counter (build.sh bumps it on every build)
+mac/BUILD
+
+# Editor / tooling
+.vscode/
+.idea/
+.claude/
+*.swp
+*.log
+
+# iCloud placeholders
+*.icloud

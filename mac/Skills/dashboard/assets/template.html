@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard</title>
+<!--
+  Dashboard seed. Replace the PLACEHOLDER tokens, the dataset (DATA) and the labels with the real product's.
+  Everything is rendered from DATA, so KPIs, chart and table always agree; filters, sorting, search, the detail
+  drawer, bulk actions and the date range all work. Keep that: change the domain, not the mechanics.
+-->
+<style>
+:root{
+  /* PLACEHOLDER tokens: set a palette for this product. Colour is for meaning, not decoration. */
+  --bg:#f6f7f9; --surface:#ffffff; --surface-2:#f0f2f5; --line:#e3e6ea; --line-strong:#d0d5db;
+  --text:#14181f; --text-2:#5b6572; --text-3:#8a94a1;
+  --accent:#3b5bdb; --accent-ink:#ffffff; --accent-soft:#e8edff;
+  --good:#1f8a4c; --good-soft:#e3f5ea; --warn:#a15c07; --warn-soft:#fdf1dc; --bad:#c2321f; --bad-soft:#fde8e4;
+  --font:ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif; --mono:ui-monospace,"SF Mono",Menlo,monospace;
+  --r:10px; --r-sm:6px; --shadow:0 1px 2px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.08);
+}
+[data-theme=dark]{
+  --bg:#0e1116; --surface:#151a21; --surface-2:#1b222b; --line:#252d38; --line-strong:#33404f;
+  --text:#e8ecf1; --text-2:#9aa6b4; --text-3:#6b7785;
+  --accent:#6f8bff; --accent-ink:#0b1020; --accent-soft:#1e2748;
+  --good:#46c47c; --good-soft:#12301f; --warn:#e6a23c; --warn-soft:#33260d; --bad:#ff7a66; --bad-soft:#3a1a16;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.4);
+}
+*{box-sizing:border-box} html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 var(--font);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+.app{display:grid;grid-template-columns:232px 1fr;min-height:100%}
+/* sidebar */
+.side{background:var(--surface);border-right:1px solid var(--line);padding:16px 12px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;height:100vh}
+.brand{display:flex;align-items:center;gap:10px;padding:6px 10px 16px;font-weight:650;font-size:15px}
+.brand i{width:22px;height:22px;border-radius:6px;background:var(--accent);display:block}
+.nav-item{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:var(--r-sm);color:var(--text-2);background:none;border:0;text-align:left;cursor:pointer;width:100%}
+.nav-item:hover{background:var(--surface-2);color:var(--text)}
+.nav-item[aria-current=page]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.nav-item svg{width:16px;height:16px;flex:none}
+.side .grow{flex:1}
+.who{display:flex;align-items:center;gap:10px;padding:10px;border-top:1px solid var(--line);margin:8px -12px 0;padding-left:22px;color:var(--text-2);font-size:13px}
+.avatar{width:28px;height:28px;border-radius:50%;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-weight:650;font-size:12px}
+/* main */
+main{min-width:0;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;gap:12px;padding:14px 28px;border-bottom:1px solid var(--line);background:var(--surface);position:sticky;top:0;z-index:5}
+.top h1{font-size:17px;margin:0;font-weight:650;letter-spacing:-.01em}
+.top .sub{color:var(--text-3);font-size:13px}
+.spacer{flex:1}
+.seg{display:inline-flex;background:var(--surface-2);border-radius:8px;padding:2px}
+.seg button{border:0;background:none;height:28px;padding:0 12px;border-radius:6px;color:var(--text-2);cursor:pointer;font-size:13px}
+.seg button[aria-pressed=true]{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12);font-weight:600}
+.btn{height:32px;padding:0 12px;border-radius:var(--r-sm);border:1px solid var(--line-strong);background:var(--surface);cursor:pointer;font-weight:550}
+.btn:hover{background:var(--surface-2)} .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.primary:hover{filter:brightness(1.07)} .btn[disabled]{opacity:.45;cursor:default}
+.page{padding:24px 28px 48px;display:flex;flex-direction:column;gap:20px;max-width:1280px;width:100%}
+.view[hidden]{display:none}
+/* KPIs */
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.kpi{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px}
+.kpi .l{color:var(--text-2);font-size:13px}
+.kpi .v{font-size:28px;font-weight:650;letter-spacing:-.02em;margin:4px 0 2px}
+.delta{font-size:12.5px;font-weight:600;display:inline-flex;gap:4px;align-items:center}
+.delta.up{color:var(--good)} .delta.down{color:var(--bad)} .delta small{font-weight:400;color:var(--text-3)}
+/* cards */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r)}
+.card-h{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line)}
+.card-h h2{font-size:14px;margin:0;font-weight:650}.card-h .sub{color:var(--text-3);font-size:12.5px}
+.grid2{display:grid;grid-template-columns:2fr 1fr;gap:16px}
+.chart{padding:12px 18px 16px}
+.chart svg{width:100%;height:220px;display:block;overflow:visible}
+.chart .grid{stroke:var(--line);stroke-width:1} .chart .axis{fill:var(--text-3);font-size:11px}
+.chart .bar{fill:var(--accent);opacity:.9} .chart .bar:hover{opacity:1}
+.chart .line{fill:none;stroke:var(--text-3);stroke-width:1.5;stroke-dasharray:4 3}
+.legend-direct{font-size:12px;color:var(--text-2);display:flex;gap:16px;padding:0 18px 12px}
+.legend-direct b{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.split{padding:8px 18px 16px;display:flex;flex-direction:column;gap:14px}
+.split .row{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:13px}
+.split .bar-bg{grid-column:1/-1;height:6px;border-radius:3px;background:var(--surface-2);overflow:hidden}
+.split .bar-bg i{display:block;height:100%;background:var(--accent);border-radius:3px}
+/* toolbar + table */
+.tools{display:flex;gap:10px;align-items:center;padding:12px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.search{position:relative;flex:1;min-width:180px;max-width:320px}
+.search input{width:100%;height:32px;border:1px solid var(--line-strong);border-radius:var(--r-sm);background:var(--surface);padding:0 10px 0 30px}
+.search svg{position:absolute;left:9px;top:8px;width:15px;height:15px;color:var(--text-3)}
+select{height:32px;border:1px solid var(--line-strong);border-radius:var(--r-sm);background:var(--surface);padding:0 8px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tbl-wrap{overflow:auto;max-height:520px}
+table{width:100%;border-collapse:collapse}
+th,td{height:44px;padding:0 14px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{position:sticky;top:0;background:var(--surface);font-weight:600;font-size:12.5px;color:var(--text-2);z-index:1;cursor:pointer;user-select:none}
+th.num,td.num{text-align:right} th .arrow{opacity:.5;margin-left:4px}
+tbody tr{cursor:pointer} tbody tr:hover{background:var(--surface-2)} tbody tr[aria-selected=true]{background:var(--accent-soft)}
+td.id{font-family:var(--mono);font-size:12.5px;color:var(--text-2)} td .sub{color:var(--text-3);font-size:12.5px}
+.pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:11px;font-size:12px;font-weight:600}
+.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.pill.paid{background:var(--good-soft);color:var(--good)} .pill.pending{background:var(--warn-soft);color:var(--warn)}
+.pill.failed{background:var(--bad-soft);color:var(--bad)} .pill.refunded{background:var(--surface-2);color:var(--text-2)}
+.foot{display:flex;align-items:center;padding:10px 18px;color:var(--text-2);font-size:13px;gap:12px}
+.empty{padding:48px 18px;text-align:center;color:var(--text-2)} .empty b{display:block;color:var(--text);font-size:15px;margin-bottom:4px}
+input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent)}
+/* drawer + toast */
+.scrim{position:fixed;inset:0;background:rgba(10,14,20,.35);opacity:0;pointer-events:none;transition:opacity .18s;z-index:20}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(420px,100%);background:var(--surface);border-left:1px solid var(--line);box-shadow:var(--shadow);transform:translateX(100%);transition:transform .2s;z-index:21;display:flex;flex-direction:column}
+body.open .scrim{opacity:1;pointer-events:auto} body.open .drawer{transform:none}
+.drawer header{display:flex;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line);gap:10px}
+.drawer h3{margin:0;font-size:15px;flex:1} .drawer .body{padding:20px;overflow:auto;display:flex;flex-direction:column;gap:18px}
+.dl{display:grid;grid-template-columns:110px 1fr;gap:10px 12px;margin:0} .dl dt{color:var(--text-3)} .dl dd{margin:0}
+.toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,20px);background:var(--text);color:var(--bg);padding:10px 16px;border-radius:8px;opacity:0;transition:.2s;z-index:30;font-weight:550}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@media (max-width:900px){.app{grid-template-columns:1fr}.side{display:none}.kpis{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.page{padding:16px}.top{padding:12px 16px;flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><i></i> Product name</div>
+    <button class="nav-item" data-view="overview" aria-current="page"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>Overview</button>
+    <button class="nav-item" data-view="orders"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h12M2 8h12M2 12h8"/></svg>Orders</button>
+    <button class="nav-item" data-view="settings"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2"/></svg>Settings</button>
+    <div class="grow"></div>
+    <button class="nav-item" id="theme">Toggle theme</button>
+    <div class="who"><span class="avatar">AK</span>Alex Kim</div>
+  </aside>
+  <main>
+    <div class="top">
+      <h1 id="title">Overview</h1><span class="sub" id="period"></span><span class="spacer"></span>
+      <div class="seg" id="range" role="group" aria-label="Date range">
+        <button data-days="7" aria-pressed="false">7 days</button><button data-days="30" aria-pressed="true">30 days</button><button data-days="90" aria-pressed="false">90 days</button>
+      </div>
+    </div>
+    <div class="page">
+      <section class="view" id="v-overview">
+        <div class="kpis" id="kpis"></div>
+        <div class="grid2" style="margin-top:16px">
+          <div class="card"><div class="card-h"><h2 id="chart-title">Revenue per day</h2><span class="sub" id="chart-sub"></span></div>
+            <div class="chart" id="chart"></div><div class="legend-direct"><span><b style="background:var(--accent)"></b>This period</span><span><b style="background:var(--text-3)"></b>Daily average</span></div></div>
+          <div class="card"><div class="card-h"><h2>Revenue by plan</h2></div><div class="split" id="split"></div></div>
+        </div>
+        <div class="card" style="margin-top:16px"><div class="card-h"><h2>Latest orders</h2><span class="spacer"></span><button class="btn" data-view="orders">View all</button></div><div id="latest"></div></div>
+      </section>
+      <section class="view" id="v-orders" hidden>
+        <div class="card">
+          <div class="tools">
+            <label class="search"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input id="q" type="search" placeholder="Search customer or ID" aria-label="Search"></label>
+            <select id="status" aria-label="Status"><option value="">All statuses</option><option>paid</option><option>pending</option><option>failed</option><option>refunded</option></select>
+            <span class="spacer"></span>
+            <button class="btn" id="bulk-refund" disabled>Refund selected</button>
+            <button class="btn primary" id="export">Export CSV</button>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr>
+            <th style="width:36px"><input type="checkbox" id="all" aria-label="Select all"></th>
+            <th data-k="id">Order</th><th data-k="customer">Customer</th><th data-k="plan">Plan</th><th data-k="status">Status</th><th data-k="date">Date</th><th data-k="amount" class="num">Amount</th>
+          </tr></thead><tbody id="rows"></tbody></table></div>
+          <div class="foot" id="foot"></div>
+        </div>
+      </section>
+      <section class="view" id="v-settings" hidden>
+        <div class="card"><div class="card-h"><h2>Settings</h2></div><div class="empty"><b>Nothing to configure yet</b>Replace this view with the product's real settings: profile, team, billing, API keys.</div></div>
+      </section>
+    </div>
+  </main>
+</div>
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" aria-label="Order details"><header><h3 id="d-title"></h3><button class="btn" id="d-close">Close</button></header><div class="body" id="d-body"></div></aside>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+/* ---- DATA: replace with the product's real records. 40+ rows, varied names, amounts, dates, statuses. ---- */
+const TODAY = new Date(); TODAY.setHours(12,0,0,0);
+const PLANS = {Starter:19, Team:79, Business:249};
+const NAMES = ["Maya Lindqvist","Jonas Weber","Aiko Tanaka","Luca Ferrari","Priya Nair","Tomás Herrera","Sofie Dahl","Omar Haddad","Chloe Martin","Ivan Petrov","Hannah Brooks","Kwame Mensah","Lena Fischer","Mateo Silva","Nora Kowalski","Yusuf Demir","Elif Aksoy","Ben Carter","Zoe Laurent","Anders Berg"];
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const DATA = Array.from({length: 96}, (_, i) => {
+  const plan = ["Starter","Starter","Team","Team","Business"][Math.floor(rnd()*5)];
+  const seats = plan === "Starter" ? 1 : Math.ceil(rnd()*8);
+  const r = rnd(); const status = r < .74 ? "paid" : r < .88 ? "pending" : r < .95 ? "failed" : "refunded";
+  const d = new Date(TODAY); d.setDate(d.getDate() - Math.floor(rnd()*90)); d.setHours(8 + Math.floor(rnd()*10), Math.floor(rnd()*60));
+  return {id: "#" + (4800 + i), customer: NAMES[Math.floor(rnd()*NAMES.length)], plan, seats, status, date: d, amount: PLANS[plan] * seats};
+}).sort((a, b) => b.date - a.date);
+
+/* ---- helpers ---- */
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const money = n => "$" + n.toLocaleString("en-US", {maximumFractionDigits: 0});
+const fdate = d => d.toLocaleDateString("en-US", {month: "short", day: "numeric"});
+const state = {days: 30, q: "", status: "", sort: "date", dir: -1, sel: new Set(), view: "overview"};
+const inRange = (d, from, to) => d >= from && d < to;
+const dayStart = n => { const d = new Date(TODAY); d.setHours(0,0,0,0); d.setDate(d.getDate() - n); return d; };
+const period = () => ({from: dayStart(state.days - 1), to: dayStart(-1), prevFrom: dayStart(state.days * 2 - 1), prevTo: dayStart(state.days - 1)});
+const paidIn = (from, to) => DATA.filter(o => o.status === "paid" && inRange(o.date, from, to));
+function delta(cur, prev, label, goodWhenUp = true) {
+  if (!prev) return `<span class="delta"><small>no earlier data</small></span>`;
+  const p = (cur - prev) / prev * 100, up = p >= 0, good = up === goodWhenUp;
+  return `<span class="delta ${good ? "up" : "down"}">${up ? "▲" : "▼"} ${Math.abs(p).toFixed(1)}% <small>vs previous ${state.days} days</small></span>`;
+}
+
+/* ---- overview ---- */
+function renderOverview() {
+  const {from, to, prevFrom, prevTo} = period();
+  const cur = paidIn(from, to), prev = paidIn(prevFrom, prevTo);
+  const rev = cur.reduce((s, o) => s + o.amount, 0), revP = prev.reduce((s, o) => s + o.amount, 0);
+  const all = DATA.filter(o => inRange(o.date, from, to)), allP = DATA.filter(o => inRange(o.date, prevFrom, prevTo));
+  const failRate = all.length ? all.filter(o => o.status === "failed").length / all.length * 100 : 0;
+  const failRateP = allP.length ? allP.filter(o => o.status === "failed").length / allP.length * 100 : 0;
+  const aov = cur.length ? rev / cur.length : 0, aovP = prev.length ? revP / prev.length : 0;
+  $("#period").textContent = `${fdate(from)} – ${fdate(dayStart(0))}`;
+  $("#kpis").innerHTML = [
+    ["Revenue", money(rev), delta(rev, revP)],
+    ["Paid orders", cur.length, delta(cur.length, prev.length)],
+    ["Average order", money(aov), delta(aov, aovP)],
+    ["Failed payments", failRate.toFixed(1) + "%", delta(failRate, failRateP, "", false)],
+  ].map(([l, v, d]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div>${d}</div>`).join("");
+  // chart: one bar per day (per week for 90 days), built from the same data
+  const step = state.days > 45 ? 7 : 1, buckets = [];
+  for (let i = state.days - 1; i >= 0; i -= step) {
+    const a = dayStart(i), b = dayStart(i - step);
+    buckets.push({label: fdate(a), v: paidIn(a, b).reduce((s, o) => s + o.amount, 0)});
+  }
+  $("#chart-title").textContent = step === 1 ? "Revenue per day" : "Revenue per week";
+  $("#chart-sub").textContent = `Total ${money(rev)}`;
+  const W = 640, H = 220, pad = {l: 40, r: 8, t: 8, b: 22}, max = Math.max(1, ...buckets.map(b => b.v)) * 1.1;
+  const bw = (W - pad.l - pad.r) / buckets.length, y = v => pad.t + (H - pad.t - pad.b) * (1 - v / max);
+  const avg = buckets.reduce((s, b) => s + b.v, 0) / buckets.length;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Revenue chart">`;
+  for (let i = 0; i <= 4; i++) { const v = max * i / 4, yy = y(v); svg += `<line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${yy}" y2="${yy}"/><text class="axis" x="${pad.l - 6}" y="${yy + 4}" text-anchor="end">${money(Math.round(v / 10) * 10)}</text>`; }
+  buckets.forEach((b, i) => {
+    const x = pad.l + i * bw + bw * .15;
+    svg += `<rect class="bar" x="${x}" y="${y(b.v)}" width="${bw * .7}" height="${H - pad.b - y(b.v)}" rx="2"><title>${b.label}: ${money(b.v)}</title></rect>`;
+    if (i % Math.ceil(buckets.length / 7) === 0) svg += `<text class="axis" x="${x + bw * .35}" y="${H - 6}" text-anchor="middle">${b.label}</text>`;
+  });
+  svg += `<line class="line" x1="${pad.l}" x2="${W - pad.r}" y1="${y(avg)}" y2="${y(avg)}"/></svg>`;
+  $("#chart").innerHTML = svg;
+  const byPlan = Object.keys(PLANS).map(p => [p, cur.filter(o => o.plan === p).reduce((s, o) => s + o.amount, 0)]).sort((a, b) => b[1] - a[1]);
+  $("#split").innerHTML = byPlan.map(([p, v]) => `<div class="row"><span>${p}</span><b>${money(v)}</b><div class="bar-bg"><i style="width:${rev ? v / rev * 100 : 0}%"></i></div></div>`).join("");
+  $("#latest").innerHTML = `<table><tbody>${DATA.slice(0, 5).map(o => `<tr data-open="${o.id}"><td class="id">${o.id}</td><td>${o.customer}</td><td><span class="pill ${o.status}">${o.status}</span></td><td class="num">${money(o.amount)}</td></tr>`).join("")}</tbody></table>`;
+}
+
+/* ---- orders table ---- */
+function filtered() {
+  const q = state.q.toLowerCase();
+  return DATA.filter(o => (!state.status || o.status === state.status) && (!q || o.customer.toLowerCase().includes(q) || o.id.includes(q)))
+    .sort((a, b) => (a[state.sort] > b[state.sort] ? 1 : a[state.sort] < b[state.sort] ? -1 : 0) * state.dir);
+}
+function renderOrders() {
+  const rows = filtered();
+  $("#rows").innerHTML = rows.length ? rows.map(o => `<tr data-open="${o.id}" aria-selected="${state.sel.has(o.id)}">
+    <td><input type="checkbox" data-sel="${o.id}" ${state.sel.has(o.id) ? "checked" : ""} aria-label="Select ${o.id}"></td>
+    <td class="id">${o.id}</td><td>${o.customer}</td><td>${o.plan} <span class="sub">× ${o.seats}</span></td>
+    <td><span class="pill ${o.status}">${o.status}</span></td><td>${fdate(o.date)}</td><td class="num">${money(o.amount)}</td></tr>`).join("")
+    : `<tr><td colspan="7"><div class="empty"><b>No orders match</b>Try a different search or clear the status filter.</div></td></tr>`;
+  $("#foot").textContent = `${rows.length} of ${DATA.length} orders` + (state.sel.size ? ` · ${state.sel.size} selected` : "");
+  $("#bulk-refund").disabled = !state.sel.size;
+  $("#all").checked = rows.length > 0 && rows.every(o => state.sel.has(o.id));
+  $$("th[data-k]").forEach(th => { th.querySelector(".arrow")?.remove(); if (th.dataset.k === state.sort) th.insertAdjacentHTML("beforeend", `<span class="arrow">${state.dir > 0 ? "↑" : "↓"}</span>`); });
+}
+
+/* ---- drawer, toast, navigation ---- */
+function toast(t) { const el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), 2200); }
+function openOrder(id) {
+  const o = DATA.find(x => x.id === id); if (!o) return;
+  $("#d-title").textContent = `Order ${o.id}`;
+  $("#d-body").innerHTML = `<dl class="dl"><dt>Customer</dt><dd>${o.customer}</dd><dt>Plan</dt><dd>${o.plan} × ${o.seats} seat${o.seats > 1 ? "s" : ""}</dd><dt>Amount</dt><dd>${money(o.amount)}</dd><dt>Date</dt><dd>${o.date.toLocaleString("en-US", {dateStyle: "medium", timeStyle: "short"})}</dd><dt>Status</dt><dd><span class="pill ${o.status}">${o.status}</span></dd></dl>
+    <div style="display:flex;gap:8px">${o.status === "paid" ? `<button class="btn" data-refund="${o.id}">Refund</button>` : ""}${o.status === "failed" ? `<button class="btn primary" data-retry="${o.id}">Retry payment</button>` : ""}<button class="btn" data-copy="${o.id}">Copy ID</button></div>`;
+  document.body.classList.add("open");
+}
+const closeDrawer = () => document.body.classList.remove("open");
+function go(v) {
+  state.view = v;
+  $$(".view").forEach(s => s.hidden = s.id !== "v-" + v);
+  $$(".nav-item[data-view]").forEach(b => b.dataset.view === v ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
+  $("#title").textContent = {overview: "Overview", orders: "Orders", settings: "Settings"}[v];
+  $("#range").style.display = v === "settings" ? "none" : "";
+  v === "overview" ? renderOverview() : v === "orders" && renderOrders();
+}
+
+document.addEventListener("click", e => {
+  const t = e.target;
+  if (t.closest("[data-sel]")) { const id = t.closest("[data-sel]").dataset.sel; state.sel.has(id) ? state.sel.delete(id) : state.sel.add(id); renderOrders(); e.stopPropagation(); return; }
+  const v = t.closest("[data-view]"); if (v) return go(v.dataset.view);
+  const r = t.closest("[data-days]"); if (r) { state.days = +r.dataset.days; $$("#range button").forEach(b => b.setAttribute("aria-pressed", b === r)); return go(state.view); }
+  const th = t.closest("th[data-k]"); if (th) { state.dir = state.sort === th.dataset.k ? -state.dir : 1; state.sort = th.dataset.k; return renderOrders(); }
+  const o = t.closest("[data-open]"); if (o) return openOrder(o.dataset.open);
+  const f = t.closest("[data-refund]"); if (f) { DATA.find(x => x.id === f.dataset.refund).status = "refunded"; closeDrawer(); renderOrders(); toast("Refund issued"); return; }
+  const y = t.closest("[data-retry]"); if (y) { DATA.find(x => x.id === y.dataset.retry).status = "pending"; closeDrawer(); renderOrders(); toast("Retry queued"); return; }
+  if (t.closest("[data-copy]")) { toast("Order ID copied"); return; }
+  if (t.id === "d-close" || t.id === "scrim") return closeDrawer();
+  if (t.id === "theme") { const h = document.documentElement; h.dataset.theme = h.dataset.theme === "dark" ? "light" : "dark"; return; }
+  if (t.id === "bulk-refund") { DATA.filter(x => state.sel.has(x.id) && x.status === "paid").forEach(x => x.status = "refunded"); toast(`${state.sel.size} order${state.sel.size > 1 ? "s" : ""} refunded`); state.sel.clear(); return renderOrders(); }
+  if (t.id === "export") return toast(`Exported ${filtered().length} orders`);
+});
+$("#q").addEventListener("input", e => { state.q = e.target.value; renderOrders(); });
+$("#status").addEventListener("change", e => { state.status = e.target.value; renderOrders(); });
+$("#all").addEventListener("change", e => { filtered().forEach(o => e.target.checked ? state.sel.add(o.id) : state.sel.delete(o.id)); renderOrders(); });
+document.addEventListener("keydown", e => e.key === "Escape" && closeDrawer());
+go("overview");
+</script>
+</body>
+</html>
