@@ -1,7 +1,5 @@
 ![Claude Design Studio](docs/banner.gif)
 
-# Claude Design Studio
-
 A native macOS app for making designs with Claude. You describe what you want, Claude builds it as HTML, and you see the result live in the app.
 
 It can make prototypes, presentations, wireframes, documents, flyers and motion pieces. Results export to PDF, a zipped HTML project, or PowerPoint.
