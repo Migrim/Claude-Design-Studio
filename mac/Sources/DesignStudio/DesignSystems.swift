@@ -99,12 +99,21 @@ final class DSStore {
     }
 
     private func write(_ d: DesignSystemDoc) {
-        let fm = FileManager.default
-        try? fm.createDirectory(at: d.assetsFolder, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder.pretty.encode(d.meta) { try? data.write(to: d.folder.appendingPathComponent("system.json"), options: .atomic) }
-        try? d.css.write(to: d.folder.appendingPathComponent("tokens.css"), atomically: true, encoding: .utf8)
-        try? d.guidelines.write(to: d.folder.appendingPathComponent("guidelines.md"), atomically: true, encoding: .utf8)
-        try? d.components.write(to: d.folder.appendingPathComponent("components.html"), atomically: true, encoding: .utf8)
+        do {
+            try FileManager.default.createDirectory(at: d.assetsFolder, withIntermediateDirectories: true)
+            try JSONEncoder.pretty.encode(d.meta).write(to: d.folder.appendingPathComponent("system.json"), options: .atomic)
+            try d.css.write(to: d.folder.appendingPathComponent("tokens.css"), atomically: true, encoding: .utf8)
+            try d.guidelines.write(to: d.folder.appendingPathComponent("guidelines.md"), atomically: true, encoding: .utf8)
+            try d.components.write(to: d.folder.appendingPathComponent("components.html"), atomically: true, encoding: .utf8)
+        } catch { Self.reportSaveFailure(d.meta.name, error) }
+    }
+
+    private static func reportSaveFailure(_ name: String, _ error: Error) {
+        NSLog("Design Studio: couldn't save design system %@: %@", name, error.localizedDescription)
+        Task { @MainActor in
+            guard let app = AppModel.shared, app.error == nil else { return }
+            app.error = "Couldn't save the design system “\(name)”: \(error.localizedDescription)"
+        }
     }
 
     /// Updates a system in memory immediately and writes it to disk shortly after (debounced).
@@ -205,11 +214,13 @@ final class DSStore {
         guard let d = doc(id) else { return }
         let ts = String(Int(Date().timeIntervalSince1970 * 1000))
         let dir = d.folder.appendingPathComponent(".history").appendingPathComponent(ts)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? d.css.write(to: dir.appendingPathComponent("tokens.css"), atomically: true, encoding: .utf8)
-        try? d.guidelines.write(to: dir.appendingPathComponent("guidelines.md"), atomically: true, encoding: .utf8)
-        try? d.components.write(to: dir.appendingPathComponent("components.html"), atomically: true, encoding: .utf8)
-        try? label.write(to: dir.appendingPathComponent("label.txt"), atomically: true, encoding: .utf8)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try d.css.write(to: dir.appendingPathComponent("tokens.css"), atomically: true, encoding: .utf8)
+            try d.guidelines.write(to: dir.appendingPathComponent("guidelines.md"), atomically: true, encoding: .utf8)
+            try d.components.write(to: dir.appendingPathComponent("components.html"), atomically: true, encoding: .utf8)
+            try label.write(to: dir.appendingPathComponent("label.txt"), atomically: true, encoding: .utf8)
+        } catch { Self.reportSaveFailure(d.meta.name, error) }
         // Keep the last 30.
         let all = history(id)
         for old in all.dropFirst(30) { try? FileManager.default.removeItem(at: d.folder.appendingPathComponent(".history/\(old.id)")) }
