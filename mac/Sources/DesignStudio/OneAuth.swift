@@ -130,6 +130,7 @@ enum OneAuthAPI {
         case "file_too_large": "A design is too large to sync."
         case "server_full": "The sync server is full right now. Try again later."
         case "wrong_product": "This account token isn't for Design Studio. Please sign in again."
+        case let r where r.hasPrefix("http_5"): "One-Auth is down right now. Try again later."
         default: "One-Auth returned an error (\(reason))."
         }
     }
@@ -390,6 +391,7 @@ struct AccountAvatar: View {
 /// Bottom of the sidebar: the One-Auth account (or a sign-in button) and a settings button.
 struct SidebarFooter: View {
     @State private var account = OneAuthAccount.shared
+    @Environment(AppModel.self) private var model
     @State private var hover = false
     @State private var showAccount = false
 
@@ -457,7 +459,7 @@ struct SidebarFooter: View {
         .padding(.horizontal, 12)
         .frame(height: FooterBar.height)
         .overlay(alignment: .top) { Divider() }
-        .sheet(isPresented: Binding(get: { account.showingSignIn && !account.signInFromSettings }, set: { if !$0 { account.cancelSignIn() } })) {
+        .sheet(isPresented: Binding(get: { account.showingSignIn && !account.signInFromSettings && !model.showWelcome }, set: { if !$0 && !model.showWelcome { account.cancelSignIn() } })) {
             OneAuthSignInSheet()
         }
     }
@@ -508,10 +510,10 @@ struct AccountPopover: View {
                     .buttonStyle(.plain)
                     .simultaneousGesture(TapGesture().onEnded { UserDefaults.standard.set("Accounts", forKey: "settingsPane"); close() })
                 if sync.enabled {
-                    PopoverRow(title: "Sync Now", icon: "arrow.triangle.2.circlepath", busy: sync.syncing) {
+                    PopoverRow(title: sync.paused ? "Sync Paused" : "Sync Now", icon: sync.paused ? "pause.fill" : "arrow.triangle.2.circlepath", busy: sync.syncing) {
                         Task { await account.refresh(); await sync.syncNow() }
                     }
-                    .disabled(sync.syncing)
+                    .disabled(sync.syncing || sync.paused)
                 } else {
                     PopoverRow(title: "Refresh Account", icon: "arrow.clockwise", busy: account.refreshing) {
                         Task { await account.refresh() }

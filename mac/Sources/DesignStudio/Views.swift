@@ -17,13 +17,13 @@ struct ContentView: View {
                     ChatColumn()
                         .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 560)
                 } detail: {
-                    CanvasColumn()
+                    CanvasColumn().overlay { remoteCover }
                 }
             } else {
                 NavigationSplitView(columnVisibility: $columns) {
                     sidebar
                 } detail: {
-                    detail
+                    detail.overlay { remoteCover }
                 }
             }
         }
@@ -50,6 +50,20 @@ struct ContentView: View {
           }
           .animation(.snappy(duration: 0.25), value: model.lastDeleted)
         }
+    }
+
+    /// Laid over the right side, so the split view (and with it the titlebar) stays as it is.
+    private var remoteCover: some View {
+        let shown = model.remotePID != nil && !model.remoteHidden
+        return ZStack {
+            if shown, let pid = model.remotePID {
+                Color(nsColor: .windowBackgroundColor).transition(.opacity)
+                RemoteControlScreen(name: model.projects.first { $0.id == pid }?.name ?? "Design",
+                                    show: { model.select(pid) }, stop: { model.stopRemote() })
+                    .transition(.blurReplace)
+            }
+        }
+        .animation(.smooth(duration: 0.5), value: shown)
     }
 
     private var sidebar: some View {
@@ -314,10 +328,10 @@ struct SidebarView: View {
 
     @ViewBuilder private func row(_ p: Project, indent: Bool = false, last: Bool = false) -> some View {
                     HStack(spacing: 8) {
-                        TypeIcon(type: p.type, size: 15)
+                        ProjectIcon(project: p, size: 15)
                             .foregroundStyle(.secondary)
                             .frame(width: 18)
-                            .help(p.type.title)
+                            .help(p.typeTitle)
                         if renamingID == p.id {
                             TextField("Name", text: $newName)
                                 .textFieldStyle(.plain)
@@ -330,6 +344,10 @@ struct SidebarView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.appAccent, lineWidth: 1.5))
                         } else {
                             Text(p.name).lineLimit(1)
+                            // Hangs just under the name, so the row doesn't change height.
+                            .overlay(alignment: .bottom) {
+                                if model.exports[p.id] != nil { ExportBar(fraction: model.exportFractions[p.id]).offset(y: 4) }
+                            }
                             .help(p.summary.flatMap { $0.isEmpty ? nil : $0 } ?? p.name)
                             .simultaneousGesture(TapGesture(count: 2).onEnded { startRename(p) })
                         }
@@ -353,7 +371,7 @@ struct SidebarView: View {
                     .tag(p.id)
                     .draggable(DraggedDesign(id: p.id)) {
                         HStack(spacing: 7) {
-                            TypeIcon(type: p.type, size: 15).foregroundStyle(Color.appAccent)
+                            ProjectIcon(project: p, size: 15).foregroundStyle(Color.appAccent)
                             Text(p.name).lineLimit(1).foregroundStyle(.primary)
                         }
                         .font(.system(size: 13))
@@ -401,6 +419,33 @@ let brandBanner = #"""
                                            ░██                                                                         
                                      ░███████                                                                          
 """#
+
+/// The banner drawn as solid blocks, as on one-auth.net/design-studio: █ is the letter, ░ its shadow.
+struct BrandLogo: View {
+    var cell: CGFloat               // width of one character; a row is 1.9 times as tall
+    var row: Int? = nil             // one row only (the welcome screen brings them in one by one)
+
+    static let rows = brandBanner.components(separatedBy: "\n").map(Array.init)
+    private static let columns = 118
+
+    var body: some View {
+        let shown = row.map { [Self.rows[$0]] } ?? Self.rows
+        let height = cell * 1.9
+        Canvas { g, _ in
+            // One path per shade, so touching blocks never add up to a darker seam.
+            for (mark, opacity) in [(Character("░"), 0.38), (Character("█"), 1.0)] {
+                var path = Path()
+                for (y, line) in shown.enumerated() {
+                    for (x, c) in line.enumerated() where c == mark {
+                        path.addRect(CGRect(x: CGFloat(x) * cell, y: CGFloat(y) * height, width: cell + 0.1, height: height + 0.4))
+                    }
+                }
+                g.fill(path, with: .color(.primary.opacity(opacity)))
+            }
+        }
+        .frame(width: cell * CGFloat(Self.columns), height: height * CGFloat(shown.count))
+    }
+}
 
 struct HomeView: View {
     @Environment(AppModel.self) var model
@@ -468,12 +513,8 @@ extension HomeView {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 36) {
             if banner {
-                Text(brandBanner)
-                    .font(.system(size: 8.5, design: .monospaced))
-                    .foregroundStyle(.primary.opacity(0.9))
-                    .lineSpacing(0)
-                    .fixedSize()
-                    .textSelection(.disabled)
+                BrandLogo(cell: 5.2)
+                    .accessibilityElement()
                     .accessibilityLabel("Design Studio")
             }
             VStack(alignment: .leading, spacing: 18) {
@@ -941,7 +982,7 @@ struct ChatColumn: View {
             ToolbarItem {
                 AccentSegmented(selection: $model.leftPanel, items: [
                     (.chat, "bubble.left.and.bubble.right", "Chat"),
-                    (.edit, "cursorarrow.and.square.on.square.dashed", "Edit: click elements in the preview to change them (⌘E)"),
+                    (.edit, "pencil", "Edit: click elements in the preview to change them (⌘E)"),
                     (.comments, model.openComments.isEmpty ? "plus.bubble" : "plus.bubble.fill",
                      model.openComments.isEmpty ? "Comments (⌥⌘C to add)" : "Comments: \(model.openComments.count) open"),
                     (.files, "folder", "Files"),
@@ -977,6 +1018,7 @@ struct CanvasColumn: View {
 struct AccentSegmented<Value: Hashable>: View {
     @Binding var selection: Value
     var items: [(value: Value, symbol: String, help: String)]
+    var titled = false   // show each item's name beside its icon
     @Namespace private var ns
     static var height: CGFloat { 34 }
 
@@ -988,10 +1030,14 @@ struct AccentSegmented<Value: Hashable>: View {
                 Button {
                     withAnimation(.snappy(duration: 0.22)) { selection = item.value }
                 } label: {
-                    Image(systemName: item.symbol)
+                    HStack(spacing: 6) {
+                        Image(systemName: item.symbol)
+                        if titled { Text(item.help).font(.system(size: 13, weight: .medium)) }
+                    }
                         .font(.system(size: 14))
                         .foregroundStyle(on ? Color.white : Color.secondary)
-                        .frame(width: 42, height: Self.height)
+                        .padding(.horizontal, titled ? 14 : 0)
+                        .frame(minWidth: 42, minHeight: Self.height, maxHeight: Self.height)
                         .background {
                             if on {
                                 Capsule().fill(Color.appAccent)
@@ -1047,8 +1093,8 @@ func accentSymbol(_ name: String) -> Image {
 struct DesignToolbar: ToolbarContent {
     @Bindable var model: AppModel
     @AppStorage("showDeviceSwitch") private var showDeviceSwitch = true
-    @AppStorage("hiddenDevices") private var hiddenDevices = ""
-    @AppStorage("defaultDevice") private var defaultDevice = "fill"
+    @AppStorage("codeWrapLines") private var wrapCode = false
+    @AppStorage("editLayersOpen") private var showLayers = false
 
     private var hasDesign: Bool { model.currentHTML != nil }
 
@@ -1084,61 +1130,42 @@ struct DesignToolbar: ToolbarContent {
             }
         }
 
+        if model.showCode { codeItems } else { canvasItems }
+    }
+
+    /// While a file is open in the code editor, its controls replace the canvas ones.
+    @ToolbarContentBuilder private var codeItems: some ToolbarContent {
+        if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
+        ToolbarItem {
+            AccentSegmented(selection: $model.codeShowsDiff,
+                            items: [(false, "chevron.left.forwardslash.chevron.right", "Code"), (true, "plus.forwardslash.minus", "Diff")], titled: true)
+        }
+        .ownBackground()
+        if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
+        ToolbarItemGroup {
+            mode("Wrap", "arrow.turn.down.left", "Line wrapping", isOn: wrapCode) { wrapCode = $0 }
+                .labelStyle(.titleAndIcon)
+                .disabled(model.codeShowsDiff)
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(model.codeDraft, forType: .string)
+            } label: { Label("Copy", systemImage: "doc.on.doc").labelStyle(.titleAndIcon) }
+                .help("Copy file")
+        }
+        if #available(macOS 26.0, *) { ToolbarSpacer(.fixed) }
+        ToolbarItem { CloseSaveGroup() }
+            .ownBackground()
+    }
+
+    @ToolbarContentBuilder private var canvasItems: some ToolbarContent {
         if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
         if model.isPrint {
             ToolbarItem { PrintZoomBar().disabled(!hasDesign) }
-        } else if showDeviceSwitch && !model.isDeck && !model.isMotion {
-            ToolbarItem {
-                AccentSegmented(selection: $model.device,
-                                items: Device.visible(hidden: hiddenDevices, defaultID: defaultDevice).map { ($0, $0.symbol, $0.label) })
-            }
+        } else if model.shows3D || (showDeviceSwitch && !model.isDeck && !model.isMotion) {
+            ToolbarItem { ViewSwitch() }
             .ownBackground()
         }
         if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
-
-        // Preview controls in one pill: theme · rotate (tablet/mobile) · reload.
-        ToolbarItem {
-            HStack(spacing: 12) {
-                Menu {
-                    Picker("Preview appearance", selection: $model.previewScheme) {
-                        Label("Automatic", systemImage: "circle.lefthalf.filled").tag("auto")
-                        Label("Light", systemImage: "sun.max").tag("light")
-                        Label("Dark", systemImage: "moon").tag("dark")
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    Label(model.previewScheme == "light" ? "Light" : model.previewScheme == "dark" ? "Dark" : "Auto",
-                          systemImage: model.previewScheme == "light" ? "sun.max"
-                          : model.previewScheme == "dark" ? "moon" : "circle.lefthalf.filled")
-                        .labelStyle(.titleAndIcon)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Light / dark mode")
-                if model.canRotate && !model.isDeck && !model.isPrint && !model.isMotion {
-                    Button {
-                        withAnimation(.spring(duration: 0.35)) { model.landscape.toggle() }
-                    } label: {
-                        Image(systemName: model.landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .help(model.landscape ? "Portrait" : "Landscape")
-                }
-                Button { model.reloadToken += 1 } label: {
-                    Image(systemName: "arrow.clockwise").frame(width: 22, height: 22).contentShape(Rectangle())
-                }
-                    .buttonStyle(.borderless)
-                    .help("Reload the preview (⌘R)")
-                    .padding(.trailing, 2)
-            }
-            .padding(.horizontal, 8)
-            .tint(.primary)
-            .foregroundStyle(.primary)
-            .disabled(!hasDesign)
-        }
 
         // A fixed spacer splits the toolbar's shared background, so the tools get a pill of their own.
         if #available(macOS 26.0, *) { ToolbarSpacer(.fixed) }
@@ -1158,14 +1185,59 @@ struct DesignToolbar: ToolbarContent {
             if #available(macOS 26.0, *) { ToolbarSpacer(.fixed) }
         }
 
-        ToolbarItemGroup {
-            mode("Comment", "plus.bubble", "Comment (⌥⌘C)", isOn: model.commenting) { model.commenting = $0 }
-                .disabled(!hasDesign || model.isGeneratingHere || model.showVariations)
-            mode("Measure", "ruler", "Measure (⌥⌘M)", isOn: model.measuring) { model.measuring = $0 }
-                .disabled(!hasDesign || model.isGeneratingHere)
-            Button { model.polish() } label: { Label("Polish", systemImage: "sparkles") }
-                .help("Polish (⌥⌘P)")
-                .disabled(!hasDesign || model.isGenerating || model.showVariations)
+        // Edit mode: layers, undo and redo.
+        if model.isEditMode && hasDesign {
+            ToolbarItemGroup {
+                mode("Layers", "square.3.layers.3d", "The page's elements as a list", isOn: showLayers) { showLayers = $0 }
+                    .labelStyle(.titleAndIcon)
+                Button { model.undoEdit() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
+                    .disabled(!model.canUndoEdit || model.isGeneratingHere).help("Undo (⌘Z)")
+                Button { model.redoEdit() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
+                    .disabled(!model.canRedoEdit || model.isGeneratingHere).help("Redo (⇧⌘Z)")
+            }
+            if #available(macOS 26.0, *) { ToolbarSpacer(.fixed) }
+        }
+
+        // Everything that works on the preview behind one wrench; it turns accent while a tool is on.
+        ToolbarItem {
+            Menu {
+                Section("Review") {
+                    Toggle(isOn: Binding(get: { model.commenting }, set: { model.commenting = $0 })) { Label("Comment  ⌥⌘C", systemImage: "plus.bubble") }
+                        .disabled(model.isGeneratingHere || model.showVariations)
+                    Toggle(isOn: Binding(get: { model.measuring }, set: { model.measuring = $0 })) { Label("Measure  ⌥⌘M", systemImage: "ruler") }
+                        .disabled(model.isGeneratingHere)
+                }
+                Section("Improve") {
+                    Button { model.polish() } label: { Label("Polish  ⌥⌘P", systemImage: "sparkles") }
+                        .disabled(model.isGenerating || model.showVariations)
+                }
+                Section("Preview") {
+                    Picker(selection: Binding(get: { model.previewScheme }, set: { model.previewScheme = $0 })) {
+                        Label("Automatic", systemImage: "circle.lefthalf.filled").tag("auto")
+                        Label("Light", systemImage: "sun.max").tag("light")
+                        Label("Dark", systemImage: "moon").tag("dark")
+                    } label: { Label("Appearance", systemImage: "circle.lefthalf.filled") }
+                    .pickerStyle(.menu)
+                    if model.canRotate && !model.shows3D && !model.isDeck && !model.isPrint && !model.isMotion {
+                        Button { withAnimation(.spring(duration: 0.35)) { model.landscape.toggle() } } label: {
+                            Label(model.landscape ? "Portrait" : "Landscape",
+                                  systemImage: model.landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                        }
+                    }
+                    Button { model.reloadToken += 1 } label: { Label("Reload  ⌘R", systemImage: "arrow.clockwise") }
+                }
+            } label: {
+                Label {
+                    Text("Tools")
+                } icon: {
+                    if model.commenting || model.measuring { accentSymbol("wrench.fill") } else { Image(systemName: "wrench") }
+                }
+                .labelStyle(.titleAndIcon)
+            }
+            .menuIndicator(.hidden)
+            .help("Tools")
+            .accessibilityLabel("Tools")
+            .disabled(!hasDesign)
         }
 
         // Output (present, export) in a pill of its own, apart from the design tools.
@@ -1184,16 +1256,48 @@ struct DesignToolbar: ToolbarContent {
     }
 }
 
+/// A hairline progress bar. It glides between updates; while the length is unknown, a short piece slides across.
+struct ExportBar: View {
+    var fraction: Double?
+    @Environment(\.backgroundProminence) private var prominence
+    private var tint: Color { prominence == .increased ? .white : .appAccent }
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.12))
+                if let fraction {
+                    Capsule().fill(tint)
+                        .frame(width: g.size.width * fraction)
+                        .animation(.smooth(duration: 0.6), value: fraction)
+                } else {
+                    TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
+                        let p = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
+                        let w = g.size.width * 0.35
+                        Capsule().fill(tint).frame(width: w)
+                            .offset(x: -w + (g.size.width + w) * (0.5 - cos(p * .pi) / 2))
+                    }
+                }
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// The sidebar's spinner for a running export; on hover it turns into a stop button.
 struct ExportSpinner: View {
     var text: String
     var stop: () -> Void
     @State private var hover = false
+    @Environment(\.backgroundProminence) private var prominence   // increased on a selected, accent-filled row
     var body: some View {
         Button(action: stop) {
             ZStack {
                 if hover {
-                    Image(systemName: "stop.circle.fill").font(.system(size: 14)).foregroundStyle(Color.appAccent)
+                    Image(systemName: "stop.circle.fill").font(.system(size: 14))
+                        .foregroundStyle(prominence == .increased ? Color.white : Color.appAccent)
                 } else {
                     ProgressView().controlSize(.small).scaleEffect(0.8)
                 }
@@ -1277,12 +1381,6 @@ struct ChatView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if let p = model.project {
-                            if p.messages.isEmpty && !model.isGeneratingHere && model.directionPlan?.projectID != p.id {
-                                Text("Describe what you'd like to design.")
-                                    .foregroundStyle(.tertiary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.top, 80)
-                            }
                             ForEach(p.messages) { m in MessageRow(message: m) }
                             if let plan = model.directionPlan, plan.projectID == p.id { DirectionsCard(plan: plan) }
                         }
@@ -1293,6 +1391,18 @@ struct ChatView: View {
                                     .font(.callout)
                                     .foregroundStyle(.red)
                                     .textSelection(.enabled)
+                                HStack(spacing: 6) {
+                                    Button("Ignore") { model.error = nil; model.errorFix = nil }
+                                        .buttonStyle(.bordered)
+                                    if model.fixPrompt != nil {
+                                        Button { model.fixError() } label: { Label("Fix", systemImage: "sparkles") }
+                                            .buttonStyle(.borderedProminent)
+                                            .disabled(model.isGenerating)
+                                            .help("Ask Claude to fix this")
+                                    }
+                                }
+                                .tint(.red).controlSize(.small)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
                                 if err.contains(ClaudeAuth.errorPrefix) {
                                     ClaudeSignInRetry(resend: model.draft.isEmpty ? nil : { model.error = nil; model.sendDraft() })
                                 }
@@ -1303,7 +1413,23 @@ struct ChatView: View {
                         }
                         Color.clear.frame(height: 1).id("bottom")
                     }
-                    .padding(16)
+                    .padding([.horizontal, .top], 16)   // below, the spacing before "bottom" is enough
+                }
+                // A switched-to chat is laid out at its end from the first frame, not scrolled there afterwards.
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .overlay(alignment: .bottom) { ChatBottomFade() }
+                .overlay {
+                    if let p = model.project, p.messages.isEmpty, !model.isGeneratingHere, model.error == nil,
+                       model.directionPlan?.projectID != p.id {
+                        VStack(spacing: 10) {
+                            Image(systemName: "sparkles").font(.system(size: 26)).foregroundStyle(.tertiary)
+                            Text("Start designing").font(.system(size: 13, weight: .semibold))
+                            Text("Describe what you'd like to design.").font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .allowsHitTesting(false)
+                    }
                 }
                 // Follow the chat as it grows (thinking, tool steps, diffs, the reply) while it is scrolled to the
                 // bottom, like a terminal. Scrolling up to read stops following until you're back at the bottom.
@@ -1315,18 +1441,31 @@ struct ChatView: View {
                 }
                 .onChange(of: model.project?.messages.count) { withAnimation { proxy.scrollTo("bottom") } }
                 .onChange(of: model.prompts.count) { withAnimation { proxy.scrollTo("bottom") } }
-                .onAppear { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .onChange(of: model.selectedID) { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } }
             }
             .id(model.selectedID)
             ChatNotices().padding(.horizontal, 12)
             ComposerView(text: $model.draft,
                          placeholder: model.canSteer ? "Add something while Claude works…" : model.selection != nil ? "What should change about this \(model.selection!.tag)?" : "Describe a change…",
                          minLines: 1, onSend: model.sendDraft)
-                .padding(12)
+                .padding([.horizontal, .bottom], 12)
+                .padding(.top, 8)
         }
         .background(Color(nsColor: .controlBackgroundColor))
         .sheet(isPresented: $model.showTerminal) { TerminalSheet() }
+    }
+}
+
+/// Where the transcript runs into the composer: a short fade instead of a hard cut.
+private struct ChatBottomFade: View {
+    static let height: CGFloat = 16
+
+    var body: some View {
+        LinearGradient(colors: [Color(nsColor: .controlBackgroundColor).opacity(0), Color(nsColor: .controlBackgroundColor)],
+                       startPoint: .top, endPoint: .bottom)
+            .frame(height: Self.height)
+            .padding(.trailing, 12)        // leaves the scroll bar clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -1417,8 +1556,15 @@ struct MessageRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .background(Color.appAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    if let n = message.attachments, n > 0 {
-                        Label("\(n) image\(n == 1 ? "" : "s")", systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+                    if let names = message.attached, !names.isEmpty {
+                        ForEach(Array(names.enumerated()), id: \.offset) { _, name in
+                            let ext = (name as NSString).pathExtension.lowercased()
+                            Label(name, systemImage: ModelImport.extensions.contains(ext) ? "cube"
+                                  : ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff"].contains(ext) || ext.isEmpty ? "photo" : "doc")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
+                    } else if let n = message.attachments, n > 0 {   // older messages kept only the count
+                        Label("\(n) attachment\(n == 1 ? "" : "s")", systemImage: "paperclip").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -1761,7 +1907,7 @@ struct ComposerView: View {
                         ForEach(model.composerReferences) { r in
                             Chip(onRemove: { model.removeReference(r.id) }) {
                                 Image(systemName: "link").foregroundStyle(Color.appAccent)
-                                TypeIcon(type: r.type, size: 14).foregroundStyle(.secondary)
+                                ProjectIcon(project: r, size: 14).foregroundStyle(.secondary)
                                 Text(r.name).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
                             }
                             .frame(maxWidth: 220)
@@ -1769,17 +1915,30 @@ struct ComposerView: View {
                         }
                         ForEach(model.attachments) { a in
                             Chip(onRemove: { model.attachments.removeAll { $0.id == a.id } }) {
-                                if a.isImage, let img = NSImage(data: a.data) {
+                                if a.isImage, let img = a.thumbnail {
                                     Image(nsImage: img).resizable().scaledToFill().frame(width: 20, height: 20)
                                         .clipShape(RoundedRectangle(cornerRadius: 4))
+                                } else if a.loading {
+                                    ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 16, height: 16)
                                 } else {
-                                    Image(systemName: a.mediaType == "application/pdf" ? "doc.richtext" : "doc.text").foregroundStyle(.secondary)
+                                    Image(systemName: a.isModel ? "cube" : a.mediaType == "application/pdf" ? "doc.richtext" : "doc.text").foregroundStyle(.secondary)
                                 }
                                 Text(a.name).lineLimit(1).frame(maxWidth: 120)
                             }
                         }
                     }
                 }
+            }
+
+            if let e = model.attachError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(e).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button { model.attachError = nil } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                        .buttonStyle(.borderless).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
+                }
+                .font(.system(size: 12))
             }
 
             let animated = model.pendingCodebase == nil ? animatedPlaceholder : nil
@@ -1790,6 +1949,7 @@ struct ComposerView: View {
                 .font(.system(size: 14))
                 .lineLimit(minLines...10)
                 .focused($focused)
+                .shiftReturnNewline()
                 .onSubmit {
                     // Enter on a partly typed command picks the highlighted suggestion.
                     let m = slashMatches
@@ -1830,14 +1990,7 @@ struct ComposerView: View {
                 bottomRow(pill: .icon, model: .icon)
             }
         }
-        .padding(12)
-        .background(.background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(dropping ? Color.appAccent : (focused ? Color.appAccent.opacity(0.6) : Color.primary.opacity(0.1)),
-                              style: StrokeStyle(lineWidth: dropping || focused ? 1.5 : 1, dash: dropping ? [5] : []))
-        )
-        .shadow(color: .black.opacity(0.04), radius: 6, y: 2)
+        .promptBox(focused: focused, dropping: dropping)
         .onDrop(of: [.image, .fileURL], isTargeted: $dropping) { model.handleImageDrop($0) }
         .onAppear { focused = true }
     }
@@ -2097,7 +2250,11 @@ struct AttachmentChips: View {
             HStack(spacing: 6) {
                 ForEach(model.attachments) { a in
                     Chip(onRemove: { model.attachments.removeAll { $0.id == a.id } }) {
-                        if let img = NSImage(data: a.data) {
+                        if a.loading {
+                            ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 16, height: 16)
+                        } else if a.isModel {
+                            Image(systemName: "cube").foregroundStyle(.secondary)
+                        } else if let img = a.thumbnail {
                             Image(nsImage: img).resizable().scaledToFill().frame(width: 20, height: 20)
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                         }
@@ -2125,7 +2282,86 @@ struct Chip<Content: View>: View {
     }
 }
 
+/// The code editor's Close and Save in one pill, like the segmented one beside it.
+/// Save, the main action, is filled once there is something to save.
+struct CloseSaveGroup: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let on = model.codeIsDirty && !model.isGeneratingHere
+        HStack(spacing: 0) {
+            Button { if model.confirmLeaveCode() { model.openFile = nil } } label: { segment("Close", "xmark", .primary) }
+                .help("Show design (⌥⌘U)")
+            Button { model.saveCode() } label: {
+                segment("Save", "square.and.arrow.down", on ? .white : .secondary)
+                    .background { if on { Capsule().fill(Color.appAccent) } }
+            }
+            .disabled(!on)
+            .help("Save as a new version (⌘S)")
+        }
+        .buttonStyle(.plain)
+        .background {
+            if #available(macOS 26.0, *) { Color.clear.glassEffect(.regular, in: Capsule()) }
+            else { Capsule().fill(Color.primary.opacity(0.08)) }
+        }
+        .clipShape(Capsule())
+    }
+
+    private func segment(_ title: String, _ symbol: String, _ color: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+            Text(title).font(.system(size: 13, weight: .medium))
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 14)
+        .frame(height: 34)
+        .contentShape(Capsule())
+    }
+}
+
+/// The toolbar's middle switch: devices, or how to draw the object when a real 3D one is on the canvas.
+struct ViewSwitch: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("defaultDevice") private var defaultDevice = "fill"
+    @AppStorage("hiddenDevices") private var hiddenDevices = ""
+
+    var body: some View {
+        @Bindable var model = model
+        if model.shows3D {
+            ThreeMenu()
+        } else {
+            AccentSegmented(selection: $model.device,
+                            items: Device.visible(hidden: hiddenDevices, defaultID: defaultDevice).map { ($0, $0.symbol, $0.label) })
+        }
+    }
+}
+
 // MARK: - Canvas
+
+/// A short note on what the active mode does; it fades after a moment.
+struct ModeHint: View {
+    let text: String
+    let symbol: String
+    var tint = Color.secondary
+    @State private var gone = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            Text(text).lineLimit(1)
+        }
+        .font(.system(size: 12, weight: .medium))
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(.regularMaterial, in: Capsule())
+        .padding(.horizontal, 20).padding(.top, 26)
+        .opacity(gone ? 0 : 1)
+        .allowsHitTesting(false)
+        .task {
+            try? await Task.sleep(for: .seconds(3))
+            withAnimation(.easeOut(duration: 0.6)) { gone = true }
+        }
+    }
+}
 
 struct CanvasView: View {
     @Environment(AppModel.self) private var model
@@ -2159,7 +2395,6 @@ struct CanvasView: View {
                 // Motion: the player fills the canvas (stage scaled to fit, controls along the bottom).
                 VStack(spacing: 0) {
                     designPreview(zoom: 1)
-                        .overlay { if let c = modeColor { Rectangle().strokeBorder(c, lineWidth: 2).allowsHitTesting(false) } }
                         .background(Color(red: 0.055, green: 0.055, blue: 0.063))
                     MotionBar()
                 }
@@ -2178,7 +2413,6 @@ struct CanvasView: View {
                             .frame(width: z < 1 ? layoutW : fullW, height: z < 1 ? geo.size.height / z : geo.size.height)
                             .frame(width: fullW, height: geo.size.height, alignment: .topLeading)
                             .clipped()
-                            .overlay { if let c = modeColor { Rectangle().strokeBorder(c, lineWidth: 2).allowsHitTesting(false) } }
                             .frame(minWidth: geo.size.width)
                     }
                     .scrollBounceBehavior(.basedOnSize)
@@ -2189,14 +2423,15 @@ struct CanvasView: View {
                 .background(DotGrid())
             } else {
                 GeometryReader { geo in
-                    let responsive = model.device == .responsive
+                    let device: Device = model.has3D ? .fill : model.device
+                    let responsive = device == .responsive
                     // Responsive: the user's size, limited to the canvas (room left for the handles).
                     let maxSize = CGSize(width: geo.size.width - 56, height: geo.size.height - 64)
                     // Fixed devices render their real viewport width and scale down (page zoom) to fit.
                     // Tablet and mobile can be turned sideways (mobile 844×390, tablet 1180×820).
-                    let land = model.landscape && model.canRotate
-                    let vw: CGFloat? = land ? (model.device == .mobile ? 844 : 1180) : model.device.width
-                    let vh: CGFloat? = model.device == .mobile ? (land ? 390 : 844) : (land ? 820 : nil)
+                    let land = model.landscape && (device == .tablet || device == .mobile)
+                    let vw: CGFloat? = land ? (device == .mobile ? 844 : 1180) : device.width
+                    let vh: CGFloat? = device == .mobile ? (land ? 390 : 844) : (land ? 820 : nil)
                     let zoom: CGFloat = vw.map { w in
                         min(1, (geo.size.width - 48) / w, vh.map { (geo.size.height - 48) / $0 } ?? 1)
                     } ?? 1
@@ -2206,10 +2441,10 @@ struct CanvasView: View {
                         : vh.map { $0 * zoom } ?? geo.size.height - (vw == nil ? 32 : 48)
                     designPreview(zoom: zoom)
                     .frame(width: max(w, 200), height: max(h, 200))
-                    .clipShape(RoundedRectangle(cornerRadius: model.device == .mobile ? 36 : 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: device == .mobile ? 36 : 10, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: model.device == .mobile ? 36 : 10, style: .continuous)
-                            .strokeBorder(modeColor ?? Color.black.opacity(0.08), lineWidth: modeColor != nil ? 2 : 1)
+                        RoundedRectangle(cornerRadius: device == .mobile ? 36 : 10, style: .continuous)
+                            .strokeBorder(Color.black.opacity(0.08), lineWidth: 1)
                     )
                     .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
                     .overlay {
@@ -2220,7 +2455,7 @@ struct CanvasView: View {
                     // Responsive previews hang from the top so the bottom handle follows the pointer 1:1.
                     .padding(.top, responsive ? 20 : 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: responsive ? .top : .center)
-                    .animation(.spring(duration: 0.35), value: model.device)
+                    .animation(.spring(duration: 0.35), value: device)
                     .animation(.spring(duration: 0.35), value: model.landscape)
                 }
                 .background(DotGrid())
@@ -2254,47 +2489,27 @@ struct CanvasView: View {
                 .padding(.bottom, 22)
             }
             if model.editingText {
-                Text("Click any text to edit it")
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 26)
-                    .allowsHitTesting(false)
+                ModeHint(text: "Click any text to edit it", symbol: "character.cursor.ibeam")
             }
             if model.commenting && !model.isGeneratingHere {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus.bubble").foregroundStyle(Color.commentColor)
-                    Text("Click any element to comment on it")
-                }
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(.regularMaterial, in: Capsule())
-                .padding(.top, 26)
-                .allowsHitTesting(false)
+                ModeHint(text: "Click any element to comment on it", symbol: "plus.bubble", tint: .commentColor)
             }
-            if let e = model.exporting {
-                VStack { Spacer(); ExportProgressPill(text: e, onCancel: { model.cancelExport() }) }.padding(.bottom, model.isDeck ? 120 : 22)
+            if let e = model.exporting, let id = model.selectedID, !model.hiddenExports.contains(id) {
+                VStack {
+                    Spacer()
+                    ExportProgressPill(text: e, onHide: { withAnimation(.easeOut(duration: 0.2)) { _ = model.hiddenExports.insert(id) } },
+                                       onCancel: { model.cancelExport() })
+                }
+                .padding(.bottom, model.isDeck ? 120 : 22)
+                .transition(.opacity.combined(with: .offset(y: 8)))
             }
             if model.inspecting && model.pickingExport {
                 ExportPickBanner()
             } else if model.inspecting {
-                Text("Click any element to edit it")
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 26)
+                ModeHint(text: "Click any element to edit it", symbol: "cursorarrow")
             }
             if model.measuring {
-                HStack(spacing: 6) {
-                    Image(systemName: "ruler")
-                    Text("Point anywhere to measure distances")
-                        .lineLimit(1).truncationMode(.tail)
-                }
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(.regularMaterial, in: Capsule())
-                .padding(.horizontal, 20)
-                .padding(.top, 26)
+                ModeHint(text: "Point anywhere to measure distances", symbol: "ruler")
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.isGeneratingHere)
@@ -2302,12 +2517,6 @@ struct CanvasView: View {
 }
 
 extension CanvasView {
-    /// The outline colour of the preview while a mode is on (nil = none).
-    var modeColor: Color? {
-        if model.commenting { return .commentColor }
-        return model.inspecting || model.measuring || model.editingText || model.isEditMode ? Color.appAccent : nil
-    }
-
     /// The live preview of the design, wired to every mode (inspect, edit, comment, measure, deck).
     func designPreview(zoom: CGFloat) -> some View {
         WebPreview(html: model.currentHTML ?? "", inspecting: model.inspecting, measuring: model.measuring,
@@ -2320,6 +2529,8 @@ extension CanvasView {
                    domSynced: model.domSyncedHTML,
                    onTextEdit: { model.applyTextEdit(old: $0, new: $1) },
                    editMode: model.isEditMode && !model.isGeneratingHere && !model.showVariations,
+                   editState: model.editState, editScope: model.isEditMode ? model.editScope : nil,
+                   onEdit: { if model.isEditMode { model.handleEditMessage($0) } },
                    selectedSelector: model.isEditMode ? model.editSelection?.selector : nil,
                    elementCSS: model.isGeneratingHere ? nil : model.liveElementCSS,
                    commands: model.previewCommands,
@@ -2349,6 +2560,13 @@ extension CanvasView {
                        if model.printPageCount != count { model.printPageCount = count }
                    } : nil,
                    onlyPage: model.isPrint && model.printPageCount > 1 ? min(model.printPage, model.printPageCount - 1) : nil,
+                   threeView: model.threeView,
+                   on3D: { if model.has3D != $0 { model.has3D = $0 }; if !$0 { model.three = ThreeScene() } },
+                   on3DEvent: { model.handle3D($0) },
+                   threeSpin: model.threeSpin,
+                   threeAnimate: model.threeAnimate,
+                   threeStage: model.threeStage,
+                   threeScript: model.shows3D ? model.threeScript : "",
                    onPageArrow: { model.stepPrintPage($0) },
                    clearBackdrop: model.isPrint) { sel in
             if model.pickingExport && model.inspecting {
@@ -2360,6 +2578,9 @@ extension CanvasView {
                 model.selection = sel
                 model.inspecting = false
             }
+        }
+        .overlay(alignment: .bottom) {
+            if model.shows3D && model.three.animated { ThreeTimeline().padding(.bottom, 16) }
         }
         .overlay(alignment: .topLeading) {
             // Native comment box anchored at the click point (CSS px × page zoom = points).
@@ -2386,7 +2607,7 @@ extension CanvasView {
                     .frame(width: w, height: w * 9 / 16)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(modeColor ?? Color.black.opacity(0.08), lineWidth: modeColor != nil ? 2 : 1))
+                        .strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
                     .shadow(color: .black.opacity(0.10), radius: 16, y: 6)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -2603,7 +2824,7 @@ struct Shimmer: ViewModifier {
             content
                 .foregroundStyle(style == .subtle ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.primary.opacity(0.55)))
                 .overlay {
-                    TimelineView(.animation) { ctx in
+                    TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
                         let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period)
                         let p = min(1, t / sweep)                       // 0…1 during the sweep, then rests
                         let eased = p < 1 ? 0.5 - cos(p * .pi) / 2 : 1  // ease in-out

@@ -23,6 +23,8 @@ struct DesignStudioApp: App {
                     .background(WindowCloseGuard())
                     .background(OpenWindowCapture())
                     .onAppear { AppModel.shared = model }
+                    .modifier(OnboardingPresenter())
+                    .environment(model)
                     .onKeyPress(.escape) {
                         if model.commenting { model.commenting = false; return .handled }
                         if model.inspecting { model.inspecting = false; return .handled }
@@ -47,7 +49,10 @@ struct DesignStudioApp: App {
                     }
             }
             .tint(Color.appAccent)
-            .onAppear { RunAlerts.open = { [weak model] pid in model?.select(pid) }; SyncEngine.shared.attach(model); model.applyLaunchPage(); model.describeExistingDesigns(); model.loadOffloadedDesigns(); CodebaseImporter.removeOrphans(); Workspace.removeOrphans(); ThumbnailStore.trimDiskCache() }
+            .onAppear { if Onboarding.isDue(hasDesigns: !model.projects.isEmpty || !Store.pendingDownloads.isEmpty) {
+                model.showWelcome = true; showSplash = false; uiHidden = false   // the welcome opens with the same animation
+            } }
+            .onAppear { RunAlerts.open = { [weak model] pid in model?.select(pid) }; SyncEngine.shared.attach(model); model.applyLaunchPage(); model.describeExistingDesigns(); model.loadOffloadedDesigns(); Store.removeUnusedVersions(of: model.projects); CodebaseImporter.removeOrphans(); Workspace.removeOrphans(); ThumbnailStore.trimDiskCache() }
             .background(WindowFrameAutosave(name: "DesignStudioMainWindow"))
             .claudeSignInSheet(inSettings: false)
         }
@@ -105,14 +110,26 @@ struct DesignStudioApp: App {
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(model.currentHTML == nil)
                 Menu("Export As") {
-                    ForEach(ExportFormat.allCases.filter { model.project != nil && $0.isAvailable(for: model.project!.type) }) { f in
-                        Button(f.title + (f == .claudeCode || f == .share || f.isElement ? "" : "…")) { model.export(f) }
+                    if let type = model.project?.type {
+                        ForEach(ExportFormat.groups, id: \.name) { group in
+                            let formats = group.formats.filter { $0.isAvailable(for: type) }
+                            if !formats.isEmpty {
+                                Menu(group.name) {
+                                    ForEach(formats) { f in Button(f.title + (f == .claudeCode || f.isElement ? "" : "…")) { model.export(f) } }
+                                }
+                            }
+                        }
+                        Button(ExportFormat.share.title) { model.export(.share) }
                     }
                 }
                 .disabled(model.currentHTML == nil || model.exporting != nil)
                 Button("Open in Browser") { model.openInBrowser() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                     .disabled(model.currentHTML == nil)
+            }
+            CommandGroup(before: .help) {
+                Button("Welcome to Design Studio") { model.showWelcome = true }
+                Divider()
             }
             CommandMenu("Slides") {
                 Button("Present") { model.presentDeck() }
@@ -163,6 +180,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--sitetest") { NSApp.setActivationPolicy(.accessory); SiteTest.run(); return }
         if CommandLine.arguments.contains("--quittest") { NSApp.setActivationPolicy(.regular); runQuitTest(); return }
         if CommandLine.arguments.contains("--closetest") { NSApp.setActivationPolicy(.regular); runCloseTest(); return }
+        if CommandLine.arguments.contains("--welcometest") {
+            NSApp.setActivationPolicy(.accessory)
+            OnboardingTest.run(dir: URL(fileURLWithPath: CommandLine.arguments.drop { $0 != "--welcometest" }.dropFirst().first ?? NSTemporaryDirectory() + "welcome-test"))
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--offlinetest"), CommandLine.arguments.count > i + 2 { NSApp.setActivationPolicy(.accessory); OfflineBundleTest.run(src: CommandLine.arguments[i + 1], out: CommandLine.arguments[i + 2]); return }
+        if CommandLine.arguments.contains("--storetest") { NSApp.setActivationPolicy(.accessory); StoreTest.run(); return }
         if CommandLine.arguments.contains("--synctest") { NSApp.setActivationPolicy(.accessory); SyncTest.run(); return }
         if CommandLine.arguments.contains("--decktest") { NSApp.setActivationPolicy(.accessory); runDeckTest(); return }
         if CommandLine.arguments.contains("--hovertest") { NSApp.setActivationPolicy(.accessory); runHoverTest(); return }
@@ -956,6 +980,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// SwiftUI's "open the main window" action, saved while the window exists so AppKit code can call it later.
     @MainActor static var openMainWindow: (() -> Void)?
+
+    func applicationWillTerminate(_ notification: Notification) { Store.flush() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let m = AppModel.shared, !m.confirmLeaveCode() { AppDelegate.reopenWindowIfNone(); return .terminateCancel }

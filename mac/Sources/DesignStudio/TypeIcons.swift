@@ -23,8 +23,17 @@ enum TypeIcons {
             var paths: [NSBezierPath] = []
             switch type {
             case .prototype:
-                // the cursor sits bottom right, so it doesn't read like Motion's play triangle
-                paths = [rr(3, 4, 18, 16, 2.5), line([(12.5, 11), (18.8, 13.6), (16.2, 14.7), (15, 17.6)], close: true)]
+                // A frame left open at the bottom right, with a solid cursor in the gap: "clickable", readable when small.
+                let frame = NSBezierPath()
+                frame.move(to: p(10, 19))
+                frame.appendArc(from: p(3, 19), to: p(3, 4), radius: 2.5 * s)
+                frame.appendArc(from: p(3, 4), to: p(21, 4), radius: 2.5 * s)
+                frame.appendArc(from: p(21, 4), to: p(21, 19), radius: 2.5 * s)
+                frame.line(to: p(21, 10))
+                let cursor = line([(11.5, 11), (21.3, 14.6), (17, 16.5), (15.1, 20.8)], close: true)
+                NSColor.black.setFill()
+                cursor.fill()
+                paths = [frame, cursor]
             case .presentation:
                 paths = [rr(3, 4, 18, 12, 2.5), line([(12, 16), (12, 20)]), line([(8.5, 20), (15.5, 20)]),
                          line([(8, 12.5), (8, 10.5)]), line([(12, 12.5), (12, 8.5)]), line([(16, 12.5), (16, 9.5)])]
@@ -45,6 +54,16 @@ enum TypeIcons {
         }
         img.isTemplate = true
         return img
+    }
+}
+
+/// A design's icon: its own kind's (3D object, shader), or its type's.
+struct ProjectIcon: View {
+    let project: Project
+    var size: CGFloat = 14
+    var body: some View {
+        if let kind = project.ownKind { Image(systemName: kind.symbol).font(.system(size: size * 0.85, weight: .medium)) }
+        else { TypeIcon(type: project.type, size: size) }
     }
 }
 

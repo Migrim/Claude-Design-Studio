@@ -1,3 +1,5 @@
+import ImageIO
+import AppKit
 import Foundation
 
 /// One page of a multi-page design (e.g. index.html, signup.html).
@@ -17,27 +19,108 @@ struct DesignFile: Codable, Hashable {
 }
 
 struct DesignVersion: Codable, Hashable {
-    var html: String                    // the main page (mirrors pages[0] for multi-page designs)
-    var pages: [DesignPage]? = nil      // set when the design has several pages
-    var files: [DesignFile]? = nil      // every other file in the working folder (pages are top-level .html files)
+    /// Pages and files, loaded from disk when first used (see VersionBody).
+    private(set) var body: VersionBody
+    var html: String {                  // the main page (mirrors pages[0] for multi-page designs)
+        get { body.shown.html }
+        set { change { $0.html = newValue } }
+    }
+    var pages: [DesignPage]? {          // set when the design has several pages
+        get { body.shown.pages }
+        set { change { $0.pages = newValue } }
+    }
+    var files: [DesignFile]? {          // every other file in the working folder (pages are top-level .html files)
+        get { body.shown.files }
+        set { change { $0.files = newValue } }
+    }
     var prompt: String
     var model: String?
     var at: Double
     var designSystem: Bool?     // legacy flag from the single-design-system version
     var designSystemID: String? // the design system this version was made with ("none"/nil = none)
-    var number: Int? = nil      // permanent version number (never reused or shifted when versions are deleted)
+    var number: Int?            // permanent version number (never reused or shifted when versions are deleted)
     /// The Claude Code session that knows this version: the one that made it, or (for direct, code and page-control
     /// edits) the one that made the version it was edited from. Requests based on this version continue it.
-    var session: String? = nil
+    var session: String?
     /// True when this version is exactly what that session last left in its files (false/nil after edits outside Claude).
-    var fromSession: Bool? = nil
+    var fromSession: Bool?
     /// The working folder (lane) that session works in (nil = "main"; variations get their own).
-    var lane: String? = nil
+    var lane: String?
+
+    init(html: String, pages: [DesignPage]? = nil, files: [DesignFile]? = nil, prompt: String, model: String? = nil, at: Double,
+         designSystem: Bool? = nil, designSystemID: String? = nil, number: Int? = nil, session: String? = nil,
+         fromSession: Bool? = nil, lane: String? = nil) {
+        body = VersionBody(.init(html: html, pages: pages, files: files))
+        self.prompt = prompt; self.model = model; self.at = at; self.designSystem = designSystem; self.designSystemID = designSystemID
+        self.number = number; self.session = session; self.fromSession = fromSession; self.lane = lane
+    }
+
+    private mutating func change(_ edit: (inout VersionBody.Content) -> Void) {
+        // An unreadable body is left alone: replacing it with a partial one would lose the version.
+        guard var c = try? body.content() else { return }
+        edit(&c)
+        body = VersionBody(c)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case html, pages, files, body, prompt, model, at, designSystem, designSystemID, number, session, fromSession, lane
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let folder = decoder.userInfo[VersionBody.folderKey] as? URL, c.contains(.body) {
+            body = VersionBody(try c.decode(VersionBody.Ref.self, forKey: .body), in: folder)
+        } else {
+            body = VersionBody(.init(html: try c.decode(String.self, forKey: .html),
+                                     pages: try c.decodeIfPresent([DesignPage].self, forKey: .pages),
+                                     files: try c.decodeIfPresent([DesignFile].self, forKey: .files)))
+        }
+        prompt = try c.decode(String.self, forKey: .prompt)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        at = try c.decode(Double.self, forKey: .at)
+        designSystem = try c.decodeIfPresent(Bool.self, forKey: .designSystem)
+        designSystemID = try c.decodeIfPresent(String.self, forKey: .designSystemID)
+        number = try c.decodeIfPresent(Int.self, forKey: .number)
+        session = try c.decodeIfPresent(String.self, forKey: .session)
+        fromSession = try c.decodeIfPresent(Bool.self, forKey: .fromSession)
+        lane = try c.decodeIfPresent(String.self, forKey: .lane)
+    }
+
+    /// Inline (the whole version, as sync and older files have it) unless the coder names a version folder.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if let folder = encoder.userInfo[VersionBody.folderKey] as? URL {
+            try c.encode(body.store(in: folder), forKey: .body)
+        } else {
+            let content = try body.content()
+            try c.encode(content.html, forKey: .html)
+            try c.encodeIfPresent(content.pages, forKey: .pages)
+            try c.encodeIfPresent(content.files, forKey: .files)
+        }
+        try c.encode(prompt, forKey: .prompt)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encode(at, forKey: .at)
+        try c.encodeIfPresent(designSystem, forKey: .designSystem)
+        try c.encodeIfPresent(designSystemID, forKey: .designSystemID)
+        try c.encodeIfPresent(number, forKey: .number)
+        try c.encodeIfPresent(session, forKey: .session)
+        try c.encodeIfPresent(fromSession, forKey: .fromSession)
+        try c.encodeIfPresent(lane, forKey: .lane)
+    }
+
+    static func == (a: DesignVersion, b: DesignVersion) -> Bool {
+        a.prompt == b.prompt && a.at == b.at && a.number == b.number && a.model == b.model && a.designSystem == b.designSystem
+            && a.designSystemID == b.designSystemID && a.session == b.session && a.fromSession == b.fromSession && a.lane == b.lane
+            && a.body.isSame(as: b.body)
+    }
+
+    /// Leaves the content out, so hashing a design never reads its versions.
+    func hash(into h: inout Hasher) { h.combine(number); h.combine(at); h.combine(prompt) }
 
     /// Which system to render this version with.
     var renderSystemID: String? { designSystemID ?? (designSystem == true ? DSStore.legacyID : nil) }
 
-    var isMultiPage: Bool { (pages?.count ?? 0) > 1 }
+    var isMultiPage: Bool { body.pageCount > 1 }
     /// HTML of a page by file name (nil/unknown = the main page).
     func html(page name: String?) -> String {
         guard let name, let p = pages?.first(where: { $0.name == name }) else { return html }
@@ -66,6 +149,7 @@ struct ChatMessage: Codable, Hashable, Identifiable {
     var duration: Double? = nil    // seconds Claude worked on it
     var baseVersion: Int? = nil    // the version this reply's changes were made on (for "View changes")
     var copyText: String? = nil    // a "Copy prompt" button under a command's output (the Claude Code handoff)
+    var attached: [String]? = nil  // names of the attached files
     var id: String { "\(role)-\(at)-\(text.hashValue)" }
 }
 
@@ -174,6 +258,12 @@ struct Project: Codable, Identifiable, Hashable {
 }
 
 extension Project {
+    /// 3D objects and shaders are shown as types of their own (underneath they work like prototypes).
+    var ownKind: DesignPreset? {
+        preset.flatMap(DesignPreset.init(rawValue:)).flatMap { $0.isOwnType && type == .prototype ? $0 : nil }
+    }
+    var typeTitle: String { ownKind?.title ?? type.title }
+
     /// The permanent number of the version at an index.
     func number(at i: Int) -> Int { versions.indices.contains(i) ? (versions[i].number ?? i + 1) : i + 1 }
     /// Index of the version with this number (nil if it was deleted).
@@ -201,7 +291,9 @@ extension Project {
     }
 }
 
-/// Stores each design as one JSON file in iCloud Drive/Design Studio (falls back to Application Support).
+/// Stores each design as a JSON file (chat and version list) plus one file per version's content, in
+/// iCloud Drive/Design Studio (falls back to Application Support). Writing happens in the background, in order;
+/// everything that reads or removes files waits for pending writes first.
 enum Store {
     static let folder: URL = {
         let fm = FileManager.default
@@ -219,12 +311,27 @@ enum Store {
     }()
 
     static func url(_ id: String) -> URL { folder.appendingPathComponent("\(id).json") }
+    static func versionsFolder(_ id: String) -> URL { folder.appendingPathComponent("Versions/\(id)", isDirectory: true) }
+
+    private static let writer = DispatchQueue(label: "designstudio.store", qos: .userInitiated)
+
+    /// Waits until every save so far is on disk.
+    static func flush() { writer.sync {} }
+
+    /// Where a design file in the old, single-file layout is kept before it is first rewritten.
+    static var backups: URL {
+        let env = ProcessInfo.processInfo.environment["DESIGN_STUDIO_DATA"]
+        let base = env.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Design Studio")
+        return base.appendingPathComponent("Backups/single-file", isDirectory: true)
+    }
 
     /// Designs iCloud has offloaded from this Mac (only a placeholder is here); their download has been requested.
     @MainActor static var pendingDownloads: Set<String> = []
 
     /// Every design on disk. Offloaded iCloud files are asked to download (see `pendingDownloads`).
     @MainActor static func loadAll() -> [Project] {
+        flush()
         let fm = FileManager.default
         let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         var out: [Project] = []
@@ -245,6 +352,7 @@ enum Store {
 
     /// IDs of every design file here, including ones iCloud has offloaded.
     static func allIDs() -> Set<String> {
+        flush()
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         return Set(names.compactMap { n in
             if n.hasPrefix("."), n.hasSuffix(".json.icloud") { return String(n.dropFirst().dropLast(".json.icloud".count)) }
@@ -252,8 +360,24 @@ enum Store {
         })
     }
 
-    static func load(_ id: String) -> Project? {
-        guard let data = try? Data(contentsOf: url(id)), var p = try? JSONDecoder().decode(Project.self, from: data) else { return nil }
+    /// The design, without reading its versions' content. nil if the file, or any version file it names, isn't here
+    /// (yet): iCloud may bring them in any order, so missing ones are asked for and the design is tried again later.
+    @MainActor static func load(_ id: String) -> Project? {
+        flush()
+        let versions = versionsFolder(id)
+        let decoder = JSONDecoder(); decoder.userInfo[VersionBody.folderKey] = versions
+        guard let data = try? Data(contentsOf: url(id)), var p = try? decoder.decode(Project.self, from: data) else { return nil }
+        let fm = FileManager.default
+        var complete = true
+        for v in p.versions where !v.body.isLoaded {
+            guard let h = v.body.knownHash else { continue }
+            let file = VersionBody.file(h, in: versions)
+            if !fm.fileExists(atPath: file.path) { complete = false; try? fm.startDownloadingUbiquitousItem(at: file) }
+        }
+        guard complete else {
+            pendingDownloads.insert(id)
+            return nil
+        }
         p.ensureVersionNumbers()
         return p
     }
@@ -261,18 +385,59 @@ enum Store {
     static func save(_ p: Project) {
         var p = p
         p.ensureVersionNumbers()
-        guard let data = try? JSONEncoder().encode(p) else { return }
-        try? data.write(to: url(p.id), options: .atomic)
+        writer.async { [p] in
+            do { try write(p) }
+            catch { NSLog("Design Studio: couldn't save design %@: %@", p.id, error.localizedDescription) }
+            syncChanged()
+        }
+    }
+
+    private static func write(_ p: Project) throws {
+        let file = url(p.id), versions = versionsFolder(p.id), fm = FileManager.default
+        if fm.fileExists(atPath: file.path), !fm.fileExists(atPath: versions.path) {   // first rewrite of an old file
+            let copy = backups.appendingPathComponent("\(p.id).json")
+            if !fm.fileExists(atPath: copy.path) {
+                try fm.createDirectory(at: backups, withIntermediateDirectories: true)
+                try fm.copyItem(at: file, to: copy)
+            }
+        }
+        try fm.createDirectory(at: versions, withIntermediateDirectories: true)
+        let encoder = JSONEncoder(); encoder.userInfo[VersionBody.folderKey] = versions
+        try encoder.encode(p).write(to: file, options: .atomic)   // after its version files, so it never names a missing one
+    }
+
+    static func delete(_ id: String) {
+        flush()
+        try? FileManager.default.removeItem(at: url(id))
+        try? FileManager.default.removeItem(at: versionsFolder(id))
         syncChanged()
     }
 
-    static func delete(_ id: String) { try? FileManager.default.removeItem(at: url(id)); syncChanged() }
+    /// Removes version files no design refers to any more (deleted or pruned versions). Only old ones, and only at
+    /// launch: an undo may still need a recent one, and another Mac's design file may not have arrived yet.
+    static func removeUnusedVersions(of projects: [Project]) {
+        let used = projects.map { ($0.id, Set($0.versions.compactMap { $0.body.knownHash })) }
+        writer.async {
+            let fm = FileManager.default, limit = Date().addingTimeInterval(-30 * 86_400)
+            for (id, hashes) in used {
+                let dir = versionsFolder(id)
+                for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+                where f.pathExtension == "json" && !hashes.contains(f.deletingPathExtension().lastPathComponent) {
+                    if let d = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d < limit {
+                        try? fm.removeItem(at: f)
+                    }
+                }
+            }
+        }
+    }
 
     /// Tells sync that something on disk changed (it waits for things to settle before uploading).
     static func syncChanged() { Task { @MainActor in SyncEngine.shared.noteChanged() } }
 
     /// Moves the design file to the Trash and returns where it went (so it can be restored).
-    static func trash(_ id: String) -> URL? {
+    @MainActor static func trash(_ id: String) -> URL? {
+        // What goes to the Trash is complete on its own: every version back inside the one file.
+        if let p = load(id), let whole = try? JSONEncoder().encode(p) { try? whole.write(to: url(id), options: .atomic) }
         var out: NSURL?
         try? FileManager.default.trashItem(at: url(id), resultingItemURL: &out)
         syncChanged()
@@ -285,7 +450,35 @@ struct Attachment: Identifiable, Hashable {
     var name: String
     var mediaType: String   // image/*, application/pdf, or text/plain for text and code files
     var data: Data
+    var preview: Data? = nil   // 3D models: rendered views (PNG or JPEG)
+    var info = ""              // 3D models: size, parts, triangles
+    var loading = false        // 3D models: the views are still being rendered
     var isImage: Bool { mediaType.hasPrefix("image/") }
+    var isModel: Bool { mediaType.hasPrefix("model/") }
+
+    @MainActor private static let thumbnails = NSCache<NSString, NSImage>()
+
+    /// A small copy of an image for its chip, made once instead of decoding the full image on every redraw.
+    @MainActor var thumbnail: NSImage? {
+        let key = "\(id)-\(data.count)" as NSString
+        if let img = Self.thumbnails.object(forKey: key) { return img }
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                       kCGImageSourceThumbnailMaxPixelSize: 160] as CFDictionary
+        let small = CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options) }
+        guard let img = small.map({ NSImage(cgImage: $0, size: .zero) }) ?? NSImage(data: data) else { return nil }
+        Self.thumbnails.setObject(img, forKey: key)
+        return img
+    }
+
+    /// What is sent to Claude for this attachment.
+    var contentBlocks: [[String: Any]] {
+        guard isModel else { return [contentBlock] }
+        var out: [[String: Any]] = [["type": "text", "text": ModelImport.note(self)]]
+        if let p = preview {
+            out.append(["type": "image", "source": ["type": "base64", "media_type": p.first == 0x89 ? "image/png" : "image/jpeg", "data": p.base64EncodedString()]])
+        }
+        return out
+    }
 
     /// The content block sent to Claude for this attachment.
     var contentBlock: [String: Any] {
@@ -311,6 +504,12 @@ struct ElementSelection: Hashable {
     var leaf: Bool = false               // only text inside (its text can be edited in the panel)
     var parent: String = ""              // selector of the parent element ("" = none)
     var label: String = ""               // e.g. "h1.hero-title"
+    var similar: [SimilarElements] = []  // selectors that also match other elements
+}
+
+struct SimilarElements: Hashable {
+    var selector: String
+    var count: Int
 }
 
 /// A script for the preview to run once.
@@ -322,33 +521,63 @@ struct PreviewCommand: Equatable {
 /// Direct element edits live in one marked block in the page: <style data-ds-edits> selector { prop: value !important; } </style>.
 enum ElementCSS {
     private static let blockRe = try! NSRegularExpression(pattern: #"\s*<style data-ds-edits[^>]*>([\s\S]*?)</style>"#, options: .caseInsensitive)
-    private static let ruleRe = try! NSRegularExpression(pattern: #"([^{}]+)\{([^}]*)\}"#)
+
+    /// A rule for some screens only is keyed "@media (…) >> selector".
+    static let mediaSeparator = " >> "
 
     /// Rules saved in a page: selector → property → value.
     static func saved(in html: String) -> [String: [String: String]] {
         let ns = html as NSString
         guard let m = blockRe.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)) else { return [:] }
         let body = ns.substring(with: m.range(at: 1))
-            .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression) as NSString
+            .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
         var out: [String: [String: String]] = [:]
-        for r in ruleRe.matches(in: body as String, range: NSRange(location: 0, length: body.length)) {
-            let sel = body.substring(with: r.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-            var props: [String: String] = [:]
-            for decl in body.substring(with: r.range(at: 2)).split(separator: ";") {
-                let parts = decl.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                guard parts.count == 2, !parts[0].isEmpty else { continue }
-                props[parts[0]] = parts[1].replacingOccurrences(of: "!important", with: "").trimmingCharacters(in: .whitespaces)
-            }
-            if !props.isEmpty { out[sel] = props }
-        }
+        read(body, prefix: "", into: &out)
         return out
     }
 
+    private static func read(_ css: String, prefix: String, into out: inout [String: [String: String]]) {
+        var prelude = "", body = "", depth = 0
+        for c in css {
+            if c == "{" { depth += 1; if depth == 1 { continue } }
+            if c == "}" {
+                depth -= 1
+                if depth == 0 {
+                    let sel = prelude.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if sel.hasPrefix("@media") {
+                        read(body, prefix: sel + mediaSeparator, into: &out)
+                    } else {
+                        var props: [String: String] = [:]
+                        for decl in body.split(separator: ";") {
+                            let parts = decl.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            guard parts.count == 2, !parts[0].isEmpty else { continue }
+                            props[parts[0]] = parts[1].replacingOccurrences(of: "!important", with: "").trimmingCharacters(in: .whitespaces)
+                        }
+                        if !props.isEmpty { out[prefix + sel] = props }
+                    }
+                    prelude = ""; body = ""
+                    continue
+                }
+            }
+            if depth == 0 { prelude.append(c) } else { body.append(c) }
+        }
+    }
+
     static func css(_ rules: [String: [String: String]]) -> String {
-        rules.keys.sorted().map { sel in
-            let decls = rules[sel]!.keys.sorted().map { "\($0): \(rules[sel]![$0]!) !important;" }.joined(separator: " ")
+        func rule(_ sel: String, _ props: [String: String]) -> String {
+            let decls = props.keys.sorted().map { "\($0): \(props[$0]!) !important;" }.joined(separator: " ")
             return "\(sel) { \(decls) }"
-        }.joined(separator: "\n")
+        }
+        var plain: [String] = [], media: [String: [String]] = [:]
+        for key in rules.keys.sorted() {
+            if let r = key.range(of: mediaSeparator), key.hasPrefix("@media") {
+                media[String(key[..<r.lowerBound]), default: []].append(rule(String(key[r.upperBound...]), rules[key]!))
+            } else {
+                plain.append(rule(key, rules[key]!))
+            }
+        }
+        // Screen-size rules last, so they win over the ones for all screens.
+        return (plain + media.keys.sorted().map { "\($0) {\n\(media[$0]!.joined(separator: "\n"))\n}" }).joined(separator: "\n")
     }
 
     /// Replaces the page's block with these rules (adds it before </head>, removes it when empty).
@@ -371,16 +600,19 @@ enum ElementCSS {
 /// Kinds of prototype with their own entry on Home. They are prototypes (same files, preview and exports) that start
 /// from a built-in skill; the skill carries the seed, patterns and checklist.
 enum DesignPreset: String, CaseIterable, Identifiable {
-    case dashboard, mobileApp = "mobile-app", shader3D = "three-shader"
+    case dashboard, mobileApp = "mobile-app", shader3D = "three-shader", shader
 
     var id: String { rawValue }
     var skill: String { rawValue }
+    /// Listed as a type, not as a kind of prototype.
+    var isOwnType: Bool { self == .shader3D || self == .shader }
 
     var title: String {
         switch self {
         case .dashboard: "Dashboard"
         case .mobileApp: "Mobile app"
-        case .shader3D: "3D & shader"
+        case .shader3D: "3D object"
+        case .shader: "Shader"
         }
     }
 
@@ -389,6 +621,7 @@ enum DesignPreset: String, CaseIterable, Identifiable {
         case .dashboard: "chart.bar.xaxis"
         case .mobileApp: "iphone"
         case .shader3D: "cube.transparent"
+        case .shader: "water.waves"
         }
     }
 
@@ -396,7 +629,8 @@ enum DesignPreset: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: "A working data tool: KPIs, charts, filterable tables, detail drawers."
         case .mobileApp: "Clickable iPhone app screens in a realistic device frame."
-        case .shader3D: "A page with a live WebGL shader or Three.js scene."
+        case .shader3D: "Just a 3D object, filling the canvas."
+        case .shader: "Just a live shader, filling the canvas."
         }
     }
 
@@ -419,11 +653,18 @@ enum DesignPreset: String, CaseIterable, Identifiable {
             "A ride-sharing app: pick-up, driver on the way, trip summary…",
         ]
         case .shader3D: [
-            "A landing page for a music label with a flowing aurora shader hero…",
-            "A product page for headphones with a slowly turning 3D model…",
-            "A portfolio intro with a particle field that reacts to the mouse…",
-            "A 404 page with a glitchy gradient mesh and one clear way back…",
-            "A weather site whose hero is a live shader sky…",
+            "A glass app icon that slowly turns…",
+            "A pair of over-ear headphones in brushed aluminium…",
+            "A chunky 3D logo made of soft matte clay…",
+            "A little rocket in glossy toy plastic…",
+            "A mechanical keyboard keycap, glossy and translucent…",
+        ]
+        case .shader: [
+            "A flowing aurora in deep blue and green…",
+            "Soft gradient blobs that drift toward the pointer…",
+            "Water ripples spreading from the mouse…",
+            "A warped technical grid with a quiet glow…",
+            "A warm sunset haze with fine film grain…",
         ]
         }
     }

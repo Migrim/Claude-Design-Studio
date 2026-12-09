@@ -47,12 +47,17 @@ final class AppModel {
     var dismissedContextWarnings: Set<String> = []
     var homeDraft = ""
     var attachments: [Attachment] = []
+    /// Why the last file couldn't be attached (shown in the prompt box, on Home too).
+    var attachError: String?
     var selection: ElementSelection?
 
     // generation: one run per design, so several designs can be worked on at once
     var runs: [String: LiveRun] = [:]
     /// The run of the design on screen (nil = it isn't working).
     var live: LiveRun? { selectedID.flatMap { runs[$0] } }
+    /// The design a request from one-auth.net is working on. The window says so until the user looks elsewhere.
+    var remotePID: String?
+    var remoteHidden = false
     private static let idleRun = LiveRun(pid: "")
     private var cur: LiveRun { live ?? Self.idleRun }
     /// True while the design on screen has a request running.
@@ -70,6 +75,15 @@ final class AppModel {
     var writingStartedAt: Date? { cur.writingStartedAt }
     var livePreview: String? { cur.livePreview }
     var error: String?
+    /// An error Claude can put right: shown with a Fix button while that error is up on that design.
+    var errorFix: (design: String, error: String, prompt: String)?
+    /// What Fix would ask for the error on screen (nil = no button).
+    var fixPrompt: String? { errorFix.flatMap { $0.design == selectedID && $0.error == error ? $0.prompt : nil } }
+    func fixError() {
+        guard let prompt = fixPrompt, !isGenerating else { return }
+        error = nil; errorFix = nil
+        generate(prompt, images: [])
+    }
     /// Claude starts the next request in plan mode: it plans, you approve, then it builds (like Shift+Tab in Claude Code).
     var planFirst: Bool = UserDefaults.standard.bool(forKey: "planFirst") {
         didSet { UserDefaults.standard.set(planFirst, forKey: "planFirst") }
@@ -233,6 +247,10 @@ final class AppModel {
     /// Progress text while a deck export runs.
     /// Exports in progress, per design (so a video keeps rendering while you work on another design; the sidebar shows it).
     var exports: [String: String] = [:]
+    /// How far each export is (0…1); missing while it can't tell.
+    var exportFractions: [String: Double] = [:]
+    /// Designs whose progress pill was hidden: the export carries on, shown only in the sidebar.
+    var hiddenExports: Set<String> = []
     @ObservationIgnored var exportTasks: [String: Task<Void, Never>] = [:]
     /// What the open design's export is doing right now (nil = nothing).
     var exporting: String? {
@@ -241,6 +259,9 @@ final class AppModel {
     }
     /// The video options sheet is open.
     var videoOptionsOpen = false
+    /// The first-run welcome is on screen.
+    var showWelcome = false
+    var videoOptionsFormat = MotionVideo.Format.mp4
     func cancelExport(_ id: String? = nil) { if let id = id ?? selectedID { exportTasks[id]?.cancel() } }
 
     /// A non-design file opened from the Files tree (shown in place of the canvas).
@@ -266,8 +287,40 @@ final class AppModel {
     }
 
     var measuring = false { didSet { if measuring { inspecting = false; editingText = false; commenting = false; if showCode { openFile = nil } } } }
+    /// The preview shows a real 3D object, and how to draw it (remembered per design while the app runs).
+    var has3D = false
+    private var stillDesigns: Set<String> = []
+    /// Whether the 3D object may turn by itself in the preview.
+    var threeSpin: Bool {
+        get { !stillDesigns.contains(selectedID ?? "") }
+        set { if newValue { stillDesigns.remove(selectedID ?? "") } else { stillDesigns.insert(selectedID ?? "") } }
+    }
+    var three = ThreeScene()
+    var threeTime = 0.0
+    var threeLengths: [String: Double] = [:]
+    private var pausedDesigns: Set<String> = []
+    /// Whether the 3D object's own animation plays in the preview.
+    var threeAnimate: Bool {
+        get { !pausedDesigns.contains(selectedID ?? "") }
+        set { if newValue { pausedDesigns.remove(selectedID ?? "") } else { pausedDesigns.insert(selectedID ?? "") } }
+    }
+    private var stageChoices: [String: Bool] = [:]
+    /// The shared studio backdrop, grid and light in the preview: on for 3D objects unless switched off.
+    var threeStage: Bool {
+        get { stageChoices[selectedID ?? ""] ?? (project?.ownKind == .shader3D) }
+        set { stageChoices[selectedID ?? ""] = newValue }
+    }
+    /// A 3D object is what's on the canvas: the view switch takes the device switch's place.
+    var shows3D: Bool { has3D && currentHTML != nil && openFile == nil && !showVariations }
+    private var threeViews: [String: ThreeView] = [:]
+    var threeView: ThreeView {
+        get { threeViews[selectedID ?? ""] ?? .material }
+        set { threeViews[selectedID ?? ""] = newValue }
+    }
     /// True while a text file is open in the code editor (it replaces the canvas).
     var showCode: Bool { openFile?.editPath != nil }
+    /// The code editor shows changes instead of the text (switched in the toolbar).
+    var codeShowsDiff = false
     /// Unsaved edits of files in the code editor, by "version/path" (they survive switching files).
     var codeDrafts: [String: String] = [:]
     private func draftKey(_ path: String) -> String { "\(viewing ?? -1)/\(path)" }
@@ -610,6 +663,7 @@ final class AppModel {
 
     func select(_ id: String?) {
         if id != selectedID, !confirmLeaveCode() { return }
+        if remotePID != nil { remoteHidden = true }
         saveDirectEdits()
         let switching = id != selectedID
         if switching { lastDeletedVersion = nil }
@@ -617,7 +671,7 @@ final class AppModel {
         editSelection = nil
         selectedID = id
         if let id { UserDefaults.standard.set(id, forKey: "lastDesignID"); device = Device(rawValue: Prefs.defaultDevice) ?? .fill }
-        printPage = 0; selection = nil; changeQuote = nil; attachments = []; error = nil; inspecting = false; measuring = false; openFile = nil; codeDrafts = [:]
+        printPage = 0; selection = nil; changeQuote = nil; attachments = []; attachError = nil; error = nil; inspecting = false; measuring = false; openFile = nil; codeDrafts = [:]
         currentPage = nil; previewIssues = []
         showVariations = id.map { !(runs[$0]?.variationJobs.isEmpty ?? true) } ?? false   // a design building variations shows them
         commenting = false; focusedComment = nil
@@ -893,6 +947,8 @@ final class AppModel {
         let content = Prompting.steerContent(text, attachments: attachments, selection: selection,
                                              page: (currentVersion?.pages?.count ?? 0) > 1 ? currentPage : nil)
         let targets = run.variationJobs.isEmpty ? [run.runner].compactMap { $0 } : run.variationRunners
+        let lanes = run.variationJobs.isEmpty ? [currentVersion?.lane ?? "main"] : run.variationJobs.map { "var-\($0.id)" }
+        lanes.forEach { ModelImport.place(attachments, in: Workspace.dir(design: run.pid, lane: $0)) }
         let sent = targets.filter { $0.send(content) }.count
         if sent > 0 {
             var detail: [String] = []
@@ -1054,7 +1110,8 @@ final class AppModel {
         let slide: (index: Int, title: String?)? = deck && !p.versions.isEmpty ? (deckSlide, deckSlides[safe: deckSlide]?.title) : nil
         p.messages.append(ChatMessage(role: "user", text: display ?? prompt, attachments: atts.isEmpty || images != nil ? nil : atts.count,
                                       at: Date().timeIntervalSince1970 * 1000,
-                                      element: sel.map { $0.label.isEmpty ? $0.tag : $0.label }))
+                                      element: sel.map { $0.label.isEmpty ? $0.tag : $0.label },
+                                      attached: atts.isEmpty || images != nil ? nil : atts.map(\.name)))
         project = p
 
         let ds = systems.doc(systemID(for: p))
@@ -1277,24 +1334,34 @@ final class AppModel {
                           selection: ElementSelection?, baseIndex: Int?, page: String?,
                           slide: (index: Int, title: String?)? = nil, dirs: [URL], model: String, effort: String,
                           check: Bool = false, planMode: Bool = false, interactive: Bool = false, forceAsk: Bool = false,
+                          remote: Bool = false,
                           register: @escaping (ClaudeRunner) -> Void,
                           onEvent: @escaping (GenEvent) -> Void) async throws -> AgentOutcome {
         guard let p = projects.first(where: { $0.id == pid }) else { throw CancellationError() }
         let base = baseIndex.flatMap { p.versions.indices.contains($0) ? p.versions[$0] : nil }
         let dir = Workspace.dir(design: pid, lane: lane)
         try Workspace.prepare(dir, for: base)
+        var attachments = attachments
+        for i in attachments.indices where attachments[i].isModel && attachments[i].preview == nil {
+            attachments[i] = await ModelImport.describe(attachments[i])
+        }
+        ModelImport.place(attachments, in: dir)
 
         // Claude's own tools: the app's screenshot tool for this folder, plus reading and (optionally) the web.
         let systemID = base?.renderSystemID ?? systemID(for: p)
-        let tools = await DesignTools.shared.register(.init(workspace: dir, deck: p.isDeck, motion: p.isMotion, web: Prefs.webAllowed,
+        let tools = remote ? nil : await DesignTools.shared.register(.init(workspace: dir, deck: p.isDeck, motion: p.isMotion, web: Prefs.webAllowed,
                                                             render: { [weak self] in self?.systems.render($0, systemID: systemID) ?? $0 }))
         defer { if let t = tools?.token { DesignTools.shared.unregister(t) } }
         let mcp = tools.map { (config: $0.config, tools: [DesignTools.screenshotTool] + (Prefs.webAllowed ? [DesignTools.captureTool] : [])) }
-        let builtIn = ["Read", "Glob", "Grep", "Agent", "TaskCreate", "TaskUpdate", "TaskList"] + (Prefs.webAllowed ? ["WebSearch"] : [])
+        let builtIn = remote ? ["Read", "Glob", "Grep"]
+            : ["Read", "Glob", "Grep", "Agent", "TaskCreate", "TaskUpdate", "TaskList"] + (Prefs.webAllowed ? ["WebSearch"] : [])
         // Like Claude Code: its own system prompt with the design rules added, a sandboxed shell, the design's
         // CLAUDE.md, skills as a plugin, and questions/plans that come to the user.
-        let plugin = Skills.plugin(for: p.type)
-        let options = AgentOptions(appendSystem: true, bash: Prefs.bashTools, plugin: plugin,
+        let plugin = remote ? nil : Skills.plugin(for: p.type)
+        // A request from the website may only edit this design's files: no shell, web, skills, questions or
+        // "Always allow" rules, since whoever is signed in to the account (or the server) could have written it.
+        let options = remote ? AgentOptions(appendSystem: true, projectSettings: true, askQuestions: false, offline: true)
+            : AgentOptions(appendSystem: true, bash: Prefs.bashTools, plugin: plugin,
                                    projectSettings: true, planMode: planMode, interactive: interactive || planMode,
                                    askQuestions: Prefs.askQuestions || forceAsk || planMode, offline: Prefs.offline,
                                    readable: Skills.readableFolders(plugin: plugin, type: p.type),
@@ -1342,20 +1409,23 @@ final class AppModel {
         }
 
         var out: AgentOutcome
-        let link = p.freshSession == true ? nil : sessionLink(p, baseIndex: baseIndex)
+        // Remote requests never continue a conversation: it may hold things read from the user's code.
+        let link = remote || p.freshSession == true ? nil : sessionLink(p, baseIndex: baseIndex)
         do { out = try await attempt(link) }
         catch is SessionMissingError {
             onEvent(.toolUse("Starting a new conversation (the saved one isn't on this Mac)"))
             try Workspace.prepare(dir, for: base)
+            ModelImport.place(attachments, in: dir)
             out = try await attempt(nil)
         }
-        if p.freshSession == true, let i = projects.firstIndex(where: { $0.id == pid }) {
+        if !remote, p.freshSession == true, let i = projects.firstIndex(where: { $0.id == pid }) {
             projects[i].freshSession = nil; Store.save(projects[i])
         }
         if let link, link.interrupted, var pc = projects.first(where: { $0.id == pid }), pc.interruptedSession == link.session {
             pc.interruptedSession = nil
             if let i = projects.firstIndex(where: { $0.id == pid }) { projects[i] = pc; Store.save(pc) }
         }
+        ModelImport.prune(in: dir, base: base)
         if let d = Workspace.collect(dir, base: base) {
             var v = DesignVersion(html: d.html, pages: d.pages, files: d.files, prompt: "", model: nil, at: 0)
             if p.isDeck { v.pages = nil }   // a deck is one document
@@ -1411,6 +1481,70 @@ final class AppModel {
                                       duration: out.duration > 0 ? out.duration : nil,
                                       baseVersion: baseIndex.flatMap { p.versions.indices.contains($0) ? p.number(at: $0) : nil }))
         return versionNo
+    }
+
+    // MARK: requests sent from one-auth.net
+
+    /// Runs a request typed on the website (see RemotePrompts), locked down to the design's own files.
+    /// Returns the new version's number, or nil if nothing changed.
+    func runRemote(_ pid: String, _ prompt: String, selection: ElementSelection? = nil, page: String? = nil) async throws -> Int? {
+        guard var p = projects.first(where: { $0.id == pid }) else { throw ClaudeError(message: "This Mac doesn't have that design.") }
+        guard runs[pid] == nil else { throw ClaudeError(message: "Claude is already working on this design.") }
+        if selectedID == pid {
+            saveDirectEdits()
+            p = projects.first(where: { $0.id == pid }) ?? p
+        }
+        let run = startRun(pid)
+        remotePID = pid; remoteHidden = false
+        defer {
+            remotePID = nil
+            // Typed on this Mac too late to join the request: back into the composer, not lost.
+            if let late = run.queuedPrompt, selectedID == pid { draft = late }
+            endRun(run); run.runner = nil
+        }
+        let now = Date().timeIntervalSince1970 * 1000
+        let on = selection.map { " · on " + ($0.label.isEmpty ? $0.tag : $0.label) } ?? ""
+        p.messages.append(ChatMessage(role: "note", text: "Sent from one-auth.net" + on, at: now))
+        p.messages.append(ChatMessage(role: "user", text: prompt, at: now + 1))
+        save(p)
+
+        let ds = systems.doc(systemID(for: p))
+        run.systemID = ds?.id
+        let baseIndex = p.versions.isEmpty ? nil : p.versions.count - 1
+        let system = Prompting.system(designSystem: ds, type: p.type) + Prefs.designPromptAddendum
+            + "\n\nThis request was sent remotely: you can only read and edit files in your working folder."
+        let dir = Workspace.dir(design: pid, lane: "remote")
+        var result: Result<AgentOutcome, Error> = .failure(CancellationError())
+        run.task = Task { [weak self] in   // the app's Stop button cancels it like any other request
+            guard let self else { return }
+            do {
+                result = .success(try await runAgent(pid: pid, lane: "remote", system: system, prompt: prompt, attachments: [],
+                                                     selection: selection, baseIndex: baseIndex, page: page, dirs: [],
+                                                     model: self.model, effort: self.effort, remote: true,
+                                                     register: { run.runner = $0 },
+                                                     onEvent: { [weak self] ev in self?.handleLive(ev, run: run, dir: dir) }))
+            } catch { result = .failure(error) }
+        }
+        await run.task?.value
+        do {
+            let out = try result.get()
+            guard var p2 = projects.first(where: { $0.id == pid }) else { return nil }
+            let no = applyAgent(&p2, out, prompt: prompt, baseIndex: baseIndex, lane: "remote", label: nil, systemID: run.systemID)
+            save(p2)
+            if let no, selectedID == pid, let i = projects.first(where: { $0.id == pid })?.index(ofNumber: no) { show(version: i) }
+            alert(.finished, pid, out.reply.isEmpty ? "Updated from one-auth.net." : out.reply)
+            return no
+        } catch {
+            let why = error is CancellationError ? "Stopped on the Mac." : error.localizedDescription
+            report("Request from one-auth.net failed: " + why, pid)
+            throw ClaudeError(message: why)
+        }
+    }
+
+    func stopRemote() {
+        guard let pid = remotePID, let run = runs[pid] else { return }
+        // As with Stop in the chat: the turn ends, and what it did so far is kept.
+        if let r = run.runner { r.interrupt() } else { run.task?.cancel() }
     }
 
     // MARK: polish & render checks
@@ -1535,7 +1669,8 @@ final class AppModel {
         showVariations = true
 
         p.messages.append(ChatMessage(role: "user", text: prompt, attachments: atts.isEmpty ? nil : atts.count,
-                                      at: Date().timeIntervalSince1970 * 1000))
+                                      at: Date().timeIntervalSince1970 * 1000,
+                                      attached: atts.isEmpty ? nil : atts.map(\.name)))
         project = p
         let ds = systems.doc(systemID(for: p))
         run.systemID = ds?.id
@@ -1901,12 +2036,14 @@ final class AppModel {
     /// Page sources with in-place text edits applied (page file name → HTML).
     var directPages: [String: String] = [:]
     var textEditCount = 0
+    /// 3D parts moved with the arrows, not yet saved (page file name → move table as JSON).
+    var movedParts: [String: String] = [:]
     /// The rendered HTML the preview's DOM already shows after an in-place edit (so it isn't reloaded).
     var domSyncedHTML: String?
 
-    var hasDirectEdits: Bool { !directPages.isEmpty || !tweakValues.isEmpty || !elementEdits.isEmpty || !clearedSelectors.isEmpty }
+    var hasDirectEdits: Bool { !movedParts.isEmpty || !directPages.isEmpty || !tweakValues.isEmpty || !elementEdits.isEmpty || !clearedSelectors.isEmpty }
     var directEditCount: Int {
-        textEditCount + tweakValues.count
+        textEditCount + tweakValues.count + movedParts.count
             + elementEdits.values.reduce(0) { $0 + $1.count } + clearedSelectors.values.reduce(0) { $0 + $1.count }
     }
 
@@ -1920,12 +2057,14 @@ final class AppModel {
 
     func setTweak(_ t: Tweak, _ value: String, font: String? = nil) {
         guard !value.isEmpty else { return }
+        recordEdit("tweak \(t.name)")
         if value == t.value { tweakValues[t.name] = nil; tweakFonts[t.name] = nil; return }
         tweakValues[t.name] = value
         tweakFonts[t.name] = font
     }
 
     func resetTweak(_ name: String) {
+        recordEdit("reset tweak \(name)")
         tweakValues[name] = nil; tweakFonts[name] = nil
         reloadToken += 1   // the live value was set in the page; reload to get the original back
     }
@@ -1939,6 +2078,7 @@ final class AppModel {
             error = "Couldn't find that text in the design's source (it may be generated by a script). Select the element and ask Claude to change it instead."
             return false
         }
+        recordEdit("text \(textEditCount)")
         directPages[key] = out
         textEditCount += 1
         domSyncedHTML = currentHTML
@@ -1949,7 +2089,8 @@ final class AppModel {
     func discardDirectEdits() {
         guard hasDirectEdits else { return }
         tweakValues = [:]; tweakFonts = [:]; directPages = [:]; textEditCount = 0; domSyncedHTML = nil
-        elementEdits = [:]; clearedSelectors = [:]
+        elementEdits = [:]; clearedSelectors = [:]; movedParts = [:]
+        clearEditHistory()
         reloadToken += 1
         refreshEditSelection()
     }
@@ -1959,10 +2100,11 @@ final class AppModel {
         guard hasDirectEdits else { return }
         let values = tweakValues, fonts = Array(tweakFonts.values), drafts = directPages, texts = textEditCount
         let labels = tweaks.filter { values[$0.name] != nil }.map(\.label)
-        let elements = elementEdits, cleared = clearedSelectors
+        let elements = elementEdits, cleared = clearedSelectors, moves = movedParts
         let styled = Set(elements.values.flatMap(\.keys)).union(cleared.values.flatMap { $0 }).count
         tweakValues = [:]; tweakFonts = [:]; directPages = [:]; textEditCount = 0; domSyncedHTML = nil
-        elementEdits = [:]; clearedSelectors = [:]
+        elementEdits = [:]; clearedSelectors = [:]; movedParts = [:]
+        clearEditHistory()
         guard var p = project, let i = viewing, p.versions.indices.contains(i) else { return }
         let base = p.versions[i]
         var pages = base.pages ?? [DesignPage(name: "index.html", title: "Home", html: base.html)]
@@ -1970,6 +2112,7 @@ final class AppModel {
             if let d = drafts[pages[k].name] { pages[k].html = d }
             if !values.isEmpty { pages[k].html = Tweaks.write(values, fonts: fonts, into: pages[k].html) }
             let name = pages[k].name
+            if let table = moves[name] { pages[k].html = ThreeMoves.write(table, into: pages[k].html) }
             if elements[name] != nil || cleared[name] != nil {
                 let rules = Self.mergedRules(saved: ElementCSS.saved(in: pages[k].html), edits: elements[name] ?? [:], cleared: cleared[name] ?? [])
                 pages[k].html = ElementCSS.write(rules, into: pages[k].html)
@@ -1977,6 +2120,7 @@ final class AppModel {
         }
         var parts: [String] = []
         if texts > 0 { parts.append("\(texts) text edit\(texts == 1 ? "" : "s")") }
+        if !moves.isEmpty { parts.append("moved parts") }
         if styled > 0 { parts.append("\(styled) element\(styled == 1 ? "" : "s") styled") }
         if !labels.isEmpty { parts.append(labels.prefix(4).joined(separator: ", ") + (labels.count > 4 ? " +\(labels.count - 4)" : "")) }
         else if !values.isEmpty { parts.append("\(values.count) tweak\(values.count == 1 ? "" : "s")") }
@@ -1997,7 +2141,19 @@ final class AppModel {
     // MARK: Edit panel (element editing)
 
     /// The element being edited in the Edit panel.
-    var editSelection: ElementSelection?
+    var editSelection: ElementSelection? {
+        didSet { if oldValue?.selector != editSelection?.selector { editScope = nil; editState = "" } }
+    }
+    /// What the changes apply to: a selector for all similar elements (nil = this one), a state, phones only.
+    var editScope: String?
+    var editState = ""
+    var editPhoneOnly = false
+    var layers: [LayerNode] = []
+    var undoStack: [EditSnapshot] = []
+    var redoStack: [EditSnapshot] = []
+    @ObservationIgnored var historyScope = ""
+    @ObservationIgnored var lastEditTag = ""
+    @ObservationIgnored var lastEditAt = Date.distantPast
     /// Pending style changes: page → selector → CSS property → value ("" removes the property).
     var elementEdits: [String: [String: [String: String]]] = [:]
     /// Elements whose saved edits are being reset: page → selectors.
@@ -2049,43 +2205,53 @@ final class AppModel {
     var liveElementCSS: String? {
         guard let v = currentVersion, let src = editPageSource else { return nil }
         let key = pageKey(v)
-        guard elementEdits[key] != nil || clearedSelectors[key] != nil else { return nil }
+        // Also after undoing everything: the page still shows what was undone.
+        guard elementEdits[key] != nil || clearedSelectors[key] != nil || canUndoEdit || canRedoEdit else { return nil }
         return ElementCSS.css(Self.mergedRules(saved: ElementCSS.saved(in: src), edits: elementEdits[key] ?? [:], cleared: clearedSelectors[key] ?? []))
     }
 
     /// Current value of a property of the selected element: pending edit, else what the page renders.
     func elementValue(_ prop: String) -> String {
-        guard let s = editSelection, let v = currentVersion else { return "" }
-        if let p = elementEdits[pageKey(v)]?[s.selector]?[prop], !p.isEmpty { return p }
+        guard let s = editSelection, let v = currentVersion, let target = editTargetKey else { return "" }
+        if let p = elementEdits[pageKey(v)]?[target]?[prop], !p.isEmpty { return p }
         return s.styles[prop] ?? ""
     }
 
-    func setElementStyle(_ props: [String: String]) {
-        guard let s = editSelection, let v = currentVersion, !isGeneratingHere else { return }
+    /// The selected element's own declarations: saved ones with the pending changes applied.
+    var elementOverrides: [String: String] {
+        guard let target = editTargetKey, let v = currentVersion, let src = editPageSource else { return [:] }
         let key = pageKey(v)
+        return Self.mergedRules(saved: ElementCSS.saved(in: src), edits: elementEdits[key] ?? [:], cleared: clearedSelectors[key] ?? [])[target] ?? [:]
+    }
+
+    func setElementStyle(_ props: [String: String]) {
+        guard let target = editTargetKey, let v = currentVersion, !isGeneratingHere else { return }
+        let key = pageKey(v)
+        recordEdit("\(key) \(target) \(props.keys.sorted().joined(separator: ","))")
         var page = elementEdits[key] ?? [:]
-        var cur = page[s.selector] ?? [:]
+        var cur = page[target] ?? [:]
         for (p, val) in props { cur[p] = val }
-        page[s.selector] = cur
+        page[target] = cur
         elementEdits[key] = page
         refreshEditSelection()   // re-read what the page now renders (e.g. line height after a size change)
     }
 
     /// Does the selected element have edits (pending, or saved earlier in the page)?
     var selectedElementEdited: Bool {
-        guard let s = editSelection, let v = currentVersion, let src = editPageSource else { return false }
+        guard let target = editTargetKey, let v = currentVersion, let src = editPageSource else { return false }
         let key = pageKey(v)
-        if elementEdits[key]?[s.selector] != nil { return true }
-        return ElementCSS.saved(in: src)[s.selector] != nil && clearedSelectors[key]?.contains(s.selector) != true
+        if elementEdits[key]?[target] != nil { return true }
+        return ElementCSS.saved(in: src)[target] != nil && clearedSelectors[key]?.contains(target) != true
     }
 
     /// Removes all direct style edits of the selected element (pending and saved).
     func resetSelectedElement() {
-        guard let s = editSelection, let v = currentVersion, let src = editPageSource else { return }
+        guard let target = editTargetKey, let v = currentVersion, let src = editPageSource else { return }
         let key = pageKey(v)
-        elementEdits[key]?[s.selector] = nil
+        recordEdit("reset \(target)")
+        elementEdits[key]?[target] = nil
         if elementEdits[key]?.isEmpty == true { elementEdits[key] = nil }
-        if ElementCSS.saved(in: src)[s.selector] != nil { clearedSelectors[key, default: []].insert(s.selector) }
+        if ElementCSS.saved(in: src)[target] != nil { clearedSelectors[key, default: []].insert(target) }
         refreshEditSelection()
     }
 
@@ -2231,10 +2397,11 @@ final class AppModel {
 
     func pickImages() { pickFiles() }
 
-    /// + → Upload files: images, PDFs and text/code files.
+    /// + → Upload files: images, PDFs, 3D models and text/code files.
     func pickFiles() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image, .pdf, .text, .sourceCode, .html, .json, .svg, .commaSeparatedText, .xml, .yaml]
+            + ModelImport.extensions.sorted().compactMap { UTType(filenameExtension: $0) }
         panel.allowsMultipleSelection = true
         if panel.runModal() == .OK { panel.urls.forEach(addImage(url:)) }
     }
@@ -2250,18 +2417,37 @@ final class AppModel {
 
     /// Adds any supported file: images are normalised, PDFs and text files are sent as they are.
     func addImage(url: URL) {
-        guard let data = try? Data(contentsOf: url) else { return }
-        let type = UTType(filenameExtension: url.pathExtension.lowercased())
+        attachError = nil
+        let name = url.lastPathComponent
+        guard let data = try? Data(contentsOf: url) else { attachError = "Couldn't read \(name)."; return }
+        let ext = url.pathExtension.lowercased()
+        if ModelImport.extensions.contains(ext) {   // before the image check: NSImage opens some model files
+            guard data.count <= ModelImport.maxSize else {
+                let size = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+                attachError = "\(name) is \(size). 3D models can be up to 100 MB."
+                return
+            }
+            let a = Attachment(name: name, mediaType: "model/" + ext, data: data, loading: true)
+            attachments.append(a)
+            Task {
+                var done = await ModelImport.describe(a)
+                done.loading = false
+                if done.preview == nil { attachError = "\(name) couldn't be previewed. Is it a complete 3D file?" }
+                if let i = attachments.firstIndex(where: { $0.id == a.id }) { attachments[i] = done }
+            }
+            return
+        }
+        let type = UTType(filenameExtension: ext)
         let isSVG = type?.conforms(to: .svg) == true, isPDF = type?.conforms(to: .pdf) == true
         if !isSVG && !isPDF && (type?.conforms(to: .image) == true || NSImage(data: data) != nil) {
             addImage(data: data, name: url.lastPathComponent); return
         }
         if isPDF {
-            guard data.count < 25_000_000 else { error = "\(url.lastPathComponent) is too large (PDFs up to 25 MB)."; return }
+            guard data.count < 25_000_000 else { attachError = "\(name) is too large (PDFs up to 25 MB)."; return }
             attachments.append(Attachment(name: url.lastPathComponent, mediaType: "application/pdf", data: data)); return
         }
-        guard String(data: data, encoding: .utf8) != nil else { error = "\(url.lastPathComponent) isn't an image, PDF or text file."; return }
-        guard data.count < 400_000 else { error = "\(url.lastPathComponent) is too large (text files up to 400 KB)."; return }
+        guard String(data: data, encoding: .utf8) != nil else { attachError = "\(name) isn't an image, PDF, 3D model or text file."; return }
+        guard data.count < 400_000 else { attachError = "\(name) is too large (text files up to 400 KB)."; return }
         attachments.append(Attachment(name: url.lastPathComponent, mediaType: "text/plain", data: data))
     }
 
@@ -2318,7 +2504,9 @@ final class AppModel {
 
     /// Writes a version (pages rendered, every other file as it is) into a folder.
     private func writePages(_ v: DesignVersion, to dir: URL) {
-        Workspace.export(v, to: dir) { systems.render($0, systemID: v.renderSystemID) }
+        // A browser won't load a 3D model from a file next to the page, so those pages carry it inside.
+        let inline = (v.files ?? []).contains { ModelImport.isModel($0.path) }
+        Workspace.export(v, to: dir) { systems.render(inline ? v.standalone($0) : $0, systemID: v.renderSystemID) }
     }
 
     /// The design as a file on disk (every page and asset written next to it), for the browser and the in-app window.
@@ -2342,8 +2530,24 @@ final class AppModel {
 
     /// The design in a window of its own inside the app; `fullscreen` takes that window full screen.
     func openInWindow(fullscreen: Bool = false, size: PreviewSize = .standard) {
-        guard let url = shareableFileURL() else { return }
-        PreviewWindow.open(url, title: project?.name ?? "Design", fullscreen: fullscreen, size: size)
+        saveDirectEdits()
+        guard let p = project, currentHTML != nil else { return }
+        let pid = p.id
+        PreviewWindow.open(title: p.name, fullscreen: fullscreen, size: size) { [weak self] page in self?.presentedHTML(pid, page: page) }
+    }
+
+    /// What a presentation window shows: what the canvas does while the design is open, else its newest state.
+    func presentedHTML(_ pid: String, page: String?) -> String? {
+        guard let p = projects.first(where: { $0.id == pid }) else { return nil }
+        if selectedID == pid, page == nil { return shareableHTML }
+        let v = selectedID == pid ? currentVersion : p.versions.last
+        let html: String
+        if page == nil, let run = runs[pid], let live = run.livePreview, !live.isEmpty {
+            html = systems.render(live, systemID: run.systemID)
+        } else if let v {
+            html = systems.render(v.standalone(page.map { v.html(page: $0) } ?? v.html), systemID: v.renderSystemID)
+        } else { return nil }
+        return p.isDeck ? Deck.wrap(html) : p.isMotion ? Motion.wrap(html, mode: .player(native: false)) : html
     }
 
     /// Screen-based designs (prototypes, wireframes) can be shown at a device size; decks, documents and motion have a fixed canvas.

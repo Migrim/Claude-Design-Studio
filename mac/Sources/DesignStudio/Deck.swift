@@ -791,15 +791,18 @@ struct DesignTypePill: View {
                 ForEach(DesignType.allCases) { d in
                     TypeRow(type: d, selected: d == t && preset == nil) { model.newType = d; model.newPreset = nil; open = false }
                 }
+                ForEach(DesignPreset.allCases.filter(\.isOwnType)) { presetRow($0) }
                 Divider().padding(.vertical, 4).padding(.horizontal, 6)
-                ForEach(DesignPreset.allCases) { pr in
-                    TypeRow(symbol: pr.symbol, title: pr.title, selected: preset == pr) { model.newType = .prototype; model.newPreset = pr; open = false }
-                        .help(pr.subtitle)
-                }
+                ForEach(DesignPreset.allCases.filter { !$0.isOwnType }) { presetRow($0) }
             }
             .padding(5)
             .frame(width: 190)
         }
+    }
+
+    private func presetRow(_ pr: DesignPreset) -> some View {
+        TypeRow(symbol: pr.symbol, title: pr.title, selected: model.newPreset == pr) { model.newType = .prototype; model.newPreset = pr; open = false }
+            .help(pr.subtitle)
     }
 
     private struct TypeRow: View {
@@ -941,13 +944,22 @@ struct DeckNotesBar: View {
 /// Shown while a deck export is running.
 struct ExportProgressPill: View {
     var text: String
+    var onHide: (() -> Void)? = nil
     var onCancel: (() -> Void)? = nil
     var body: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
             Text(text).font(.system(size: 12, weight: .medium)).monospacedDigit()
+            if let onHide {
+                Button("Hide", action: onHide).buttonStyle(.borderless).font(.system(size: 12)).foregroundStyle(Color.appAccent)
+                    .help("Export in the background")
+            }
             if let onCancel {
-                Button("Cancel", action: onCancel).buttonStyle(.borderless).font(.system(size: 12)).foregroundStyle(Color.appAccent)
+                Button(action: onCancel) {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 16, height: 16).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .help("Stop exporting").accessibilityLabel("Stop exporting")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 7)

@@ -65,8 +65,8 @@ enum Prefs {
     static let allKeys = ["showSplash", "accentHex", "theme", "orbStyle", "launchPage", "autoRefreshLimits", "finishSound", "failSound", "alertOnQuestion", "alertNotifications", "soundOnlyInBackground", "designInstructions", "systemInstructions",
                           "historyCount", "allowExternal", "defaultDevice", "showDeviceSwitch", "tweaksEnabled", "hiddenDevices", "livePreview", "livePreviewInterval", "keepVersions",
                           "model", "effort", "systemModel", "systemEffort",
-                          "basePrompt", "reviewDirections", "autoFixErrors", "verifyMode", "webTools", "bashTools", "askQuestions", "askPermissions", "autoCompact", "autoCompactAt", "skillsEnabled", "disabledSkills", "exportScale", "exportFPS", "videoResolution", "videoQuality", "videoCodec", "videoLoops",
-                          "questionSound", "claudePath", "planFirst", "variationCount", "codeWrapLines"]
+                          "basePrompt", "reviewDirections", "autoFixErrors", "verifyMode", "webTools", "bashTools", "askQuestions", "askPermissions", "autoCompact", "autoCompactAt", "skillsEnabled", "disabledSkills", "exportScale", "exportFPS", "videoResolution", "videoQuality", "videoCodec", "videoLoops", "gifResolution", "gifFPS", "gifLoopForever",
+                          "onboardingDone", "export3DTextures", "questionSound", "claudePath", "planFirst", "variationCount", "codeWrapLines"]
 
     /// Extra system-prompt text for design requests, built from preferences.
     static var designPromptAddendum: String {

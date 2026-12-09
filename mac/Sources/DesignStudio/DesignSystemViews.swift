@@ -19,11 +19,12 @@ struct LibraryView: View {
 
     /// What a library entry is (shown as a chip on its card).
     enum Kind: String, CaseIterable {
-        case prototype = "Prototype", presentation = "Presentation", wireframe = "Wireframe", document = "Document", flyer = "Flyer", motion = "Motion", system = "Design System"
+        case prototype = "Prototype", presentation = "Presentation", wireframe = "Wireframe", document = "Document", flyer = "Flyer", motion = "Motion", object3D = "3D object", shader = "Shader", system = "Design System"
         var symbol: String {
             switch self {
             case .prototype: DesignType.prototype.symbol; case .presentation: DesignType.presentation.symbol; case .wireframe: DesignType.wireframe.symbol
             case .document: DesignType.document.symbol; case .flyer: DesignType.flyer.symbol; case .motion: DesignType.motion.symbol; case .system: "slider.horizontal.3"
+            case .object3D: DesignPreset.shader3D.symbol; case .shader: DesignPreset.shader.symbol
             }
         }
         @ViewBuilder var icon: some View {
@@ -35,6 +36,14 @@ struct LibraryView: View {
             case .flyer: TypeIcon(type: .flyer, size: 15)
             case .motion: TypeIcon(type: .motion, size: 15)
             case .system: Image(systemName: "slider.horizontal.3")
+            case .object3D, .shader: Image(systemName: symbol)
+            }
+        }
+        init(_ project: Project) {
+            switch project.ownKind {
+            case .shader3D: self = .object3D
+            case .shader: self = .shader
+            default: self.init(project.type)
             }
         }
         init(_ t: DesignType) {
@@ -65,7 +74,7 @@ struct LibraryView: View {
             // Archived designs only show in the Archive tab.
             out += (tab == .archive ? model.archivedProjects : model.activeProjects).map { p in
                 Item(id: "d-" + p.id, name: p.name, date: p.updatedAt, created: p.createdAt,
-                     kind: Kind(p.type), project: p)
+                     kind: Kind(p), project: p)
             }
         }
         if tab != .designs && tab != .archive {
@@ -1342,6 +1351,8 @@ struct ClaudeSystemPanel: View {
     @State private var images: [Attachment] = []
     @State private var showSources = false
 
+    @FocusState private var requestFocused: Bool
+
     var body: some View {
         let job = model.systemJob?.systemID == systemID ? model.systemJob : nil
         let busyElsewhere = model.systemJob?.running == true && job == nil
@@ -1407,7 +1418,7 @@ struct ClaudeSystemPanel: View {
                     HStack(spacing: 6) {
                         ForEach(images) { a in
                             Chip(onRemove: { images.removeAll { $0.id == a.id } }) {
-                                if let img = NSImage(data: a.data) { Image(nsImage: img).resizable().scaledToFill().frame(width: 18, height: 18).clipShape(RoundedRectangle(cornerRadius: 3)) }
+                                if let img = a.thumbnail { Image(nsImage: img).resizable().scaledToFill().frame(width: 18, height: 18).clipShape(RoundedRectangle(cornerRadius: 3)) }
                                 Text(a.name).lineLimit(1).frame(maxWidth: 80)
                             }
                         }
@@ -1415,7 +1426,9 @@ struct ClaudeSystemPanel: View {
                 }
                 TextField((model.systemMarks[systemID] ?? []).isEmpty ? "Ask for a change…" : "What should change about the marked components?",
                           text: $request, axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(2...8)
+                    .textFieldStyle(.plain).font(.system(size: 14)).lineLimit(2...8)
+                    .focused($requestFocused)
+                    .shiftReturnNewline()
                     .onSubmit(send)
                 HStack(spacing: 8) {
                     Button { pickImages() } label: { Image(systemName: "photo") }.buttonStyle(.borderless).help("Reference images")
@@ -1445,9 +1458,7 @@ struct ClaudeSystemPanel: View {
                     .accessibilityLabel(job?.running == true ? "Stop" : "Send")
                 }
             }
-            .padding(12)
-            .background(.background, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.1)))
+            .promptBox(focused: requestFocused)
             .padding(10)
         }
         .background(Color(nsColor: .controlBackgroundColor))

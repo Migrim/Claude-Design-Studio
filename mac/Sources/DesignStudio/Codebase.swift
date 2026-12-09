@@ -244,6 +244,24 @@ enum CodebaseImporter {
         return size > 600_000                                      // generated or data files
     }
 
+    /// True when the codebase is a plain web app (HTML entry files, no framework build step), so its real
+    /// HTML/CSS/JS can be copied into the design as they are.
+    static func isStaticWeb(_ dir: String) -> Bool {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: dir)
+        let build = ["package.json", "vite.config.js", "vite.config.ts", "next.config.js", "next.config.mjs", "nuxt.config.ts",
+                     "svelte.config.js", "angular.json", "webpack.config.js", "astro.config.mjs", "Gemfile", "composer.json"]
+        guard let e = fm.enumerator(at: root, includingPropertiesForKeys: nil) else { return false }
+        var html = 0
+        for case let u as URL in e {
+            let depth = u.pathComponents.count - root.pathComponents.count
+            if depth > 3 { e.skipDescendants(); continue }
+            if build.contains(u.lastPathComponent) && depth <= 2 { return false }
+            if u.pathExtension.lowercased() == "html" { html += 1 }
+        }
+        return html > 0
+    }
+
     /// Deletes junk in place. Returns counts.
     static func prune(_ dir: URL) -> Result {
         let fm = FileManager.default

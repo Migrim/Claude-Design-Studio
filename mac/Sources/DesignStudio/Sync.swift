@@ -3,11 +3,12 @@ import AppKit
 import CryptoKit
 import Security
 
-// Encrypted design sync through One-Auth.
+// Design sync through One-Auth.
 //
-// Every design is sealed on this Mac (zlib, then AES-256-GCM with a key that never leaves the device) before it is
+// By default every design is sealed on this Mac (zlib, then AES-256-GCM with a key that never leaves the device) before it is
 // uploaded, so the server stores opaque bytes: it can count, version and delete them, never read them. The key lives in
 // the Keychain; a recovery key (shown once) is how a second Mac gets it. Server API: one-auth /api/v1/sync/*.
+// With encryption turned off, designs go up merely compressed, so one-auth.net can preview and edit them.
 
 // MARK: - Crypto
 
@@ -78,7 +79,15 @@ enum SyncCrypto {
         return Data([1]) + combined   // format version 1
     }
 
+    /// The unencrypted format (2): compressed only, readable by the server.
+    static func readable(_ plain: Data) throws -> Data {
+        Data([2]) + (try (plain as NSData).compressed(using: .zlib) as Data)
+    }
+
+    static func isReadable(_ blob: Data) -> Bool { blob.first == 2 }
+
     static func open(_ blob: Data, id: String, key: SymmetricKey) throws -> Data {
+        if isReadable(blob) { return try (Data(blob.dropFirst()) as NSData).decompressed(using: .zlib) as Data }
         guard blob.first == 1 else { throw Failure(errorDescription: "This design was saved by a newer version of Design Studio. Please update the app.") }
         do {
             let box = try AES.GCM.SealedBox(combined: blob.dropFirst())
@@ -162,6 +171,7 @@ enum SyncAPI {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         if let body {
+            req.timeoutInterval = max(60, Double(body.count) / 50_000)   // big uploads on slow connections
             req.httpBody = body
             if req.value(forHTTPHeaderField: "Content-Type") == nil { req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type") }
         }
@@ -181,6 +191,8 @@ struct SyncRecord: Codable {
     var localHash: String     // hash of the design as it was then
     var mtime: Double         // the design file's date and size then: if both match, it hasn't changed
     var size: Int
+    var plain: Bool? = nil    // the cloud copy was unencrypted
+    var reseal: Bool? = nil   // encryption was switched here: upload again, even if nothing else changed
 }
 
 struct SyncState: Codable {
@@ -219,6 +231,28 @@ final class SyncEngine {
     var enabled: Bool = UserDefaults.standard.bool(forKey: "syncEnabled") {
         didSet { UserDefaults.standard.set(enabled, forKey: "syncEnabled") }
     }
+    /// On but not running: nothing is sent or fetched until resumed. A pass already under way finishes.
+    var paused: Bool = UserDefaults.standard.bool(forKey: "syncPaused") {
+        didSet {
+            guard paused != oldValue else { return }
+            UserDefaults.standard.set(paused, forKey: "syncPaused")
+            if paused { debounce?.cancel(); error = nil }
+            else { Task { await syncNow() } }
+        }
+    }
+    /// Off: designs are uploaded readable, for previewing and editing on one-auth.net.
+    var encrypt: Bool = UserDefaults.standard.object(forKey: "syncEncrypt") as? Bool ?? true {
+        didSet {
+            guard encrypt != oldValue else { return }
+            UserDefaults.standard.set(encrypt, forKey: "syncEncrypt")
+            for id in state.records.keys { state.records[id]?.reseal = true }
+            state.save()
+            tooBig = [:]
+            if enabled { Task { await syncNow() } }
+        }
+    }
+    /// Readable designs show their names on the website anyway.
+    private var sendNames: Bool { shareNames || !encrypt }
     /// Opt-in: also send each design's title, unencrypted, so the One-Auth website can list designs by name.
     var shareNames: Bool = UserDefaults.standard.bool(forKey: "syncShareNames") {
         didSet {
@@ -247,6 +281,13 @@ final class SyncEngine {
     private var debounce: Task<Void, Never>?
     private var loop: Task<Void, Never>?
     private var rerun = false
+    /// Designs the server refused for their size, by content: not sent again until they change.
+    private var tooBig: [String: (hash: String, name: String)] = [:]
+
+    private var tooBigNotice: String? {
+        let names = tooBig.values.map { "“\($0.name)”" }.sorted()
+        return names.isEmpty ? nil : "Too big to sync, kept on this Mac only: \(names.joined(separator: ", "))."
+    }
     private var lastActivation = Date.distantPast
 
     private init() { lastSync = state.lastSync.map { Date(timeIntervalSince1970: $0) } }
@@ -255,6 +296,7 @@ final class SyncEngine {
 
     func attach(_ model: AppModel) {
         self.model = model
+        RemotePrompts.shared.start()
         guard loop == nil else { return }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -293,6 +335,7 @@ final class SyncEngine {
         guard OneAuthAccount.shared.isSignedIn else { error = OneAuthAPI.message(for: "signed_out"); return }
         do {
             let remote = try await fetchRemote()
+            paused = false
             enabled = true
             if SyncCrypto.hasKey { needsKey = false }
             else if remote.values.contains(where: { !$0.deleted }) { needsKey = true; return }
@@ -301,7 +344,13 @@ final class SyncEngine {
         } catch { self.error = error.localizedDescription }
     }
 
-    func turnOff() { enabled = false; needsKey = false; debounce?.cancel() }
+    func turnOff() { enabled = false; paused = false; needsKey = false; debounce?.cancel() }
+
+    /// A pass that has finished when this returns (also if one was already running).
+    func syncAndWait() async {
+        await syncNow()
+        while syncing { try? await Task.sleep(for: .milliseconds(300)) }
+    }
 
     /// A second Mac enters the recovery key from the first.
     func unlock(recovery: String) async -> Bool {
@@ -312,11 +361,13 @@ final class SyncEngine {
         do {
             // Prove the key by opening one of the stored designs.
             let remote = try await fetchRemote()
-            if let sample = remote.values.first(where: { !$0.deleted }) {
+            for sample in remote.values where !sample.deleted {
                 let r = try await SyncAPI.send("GET", "api/v1/sync/projects/\(sample.id)")
                 try r.require()
+                if SyncCrypto.isReadable(r.data) { continue }   // opens with any key, so proves nothing
                 do { _ = try SyncCodec.unpack(r.data, id: sample.id, key: key) }
                 catch { self.error = "That recovery key doesn't match the one used for your synced designs."; return false }
+                break
             }
             SyncCrypto.save(key); needsKey = false
             await syncNow()
@@ -363,11 +414,12 @@ final class SyncEngine {
     }
 
     func syncNow() async {
-        guard enabled, SyncEngine.testToken != nil || OneAuthAccount.shared.isSignedIn else { return }
+        guard enabled, !paused, SyncEngine.testToken != nil || OneAuthAccount.shared.isSignedIn else { return }
         if syncing { rerun = true; return }
         guard let key = SyncCrypto.loadKey() else { needsKey = true; return }
         syncing = true; error = nil
         defer { syncing = false }
+        if usage == nil { await refreshUsage() }   // the size limit, before the first upload
         var passes = 0
         repeat {
             rerun = false; passes += 1
@@ -377,7 +429,9 @@ final class SyncEngine {
                 if let p = summary.namesProblem { self.error = p }
                 notice = summary.conflicts > 0
                     ? "\(summary.conflicts) design\(summary.conflicts == 1 ? " was" : "s were") changed on two devices. Both versions were kept; look for “conflict copy”."
-                    : nil
+                    : summary.refused > 0
+                    ? "Skipped \(summary.refused) unencrypted design\(summary.refused == 1 ? "" : "s"). Turn off encryption to sync \(summary.refused == 1 ? "it" : "them")."
+                    : tooBigNotice
                 if summary.changedLocal.isEmpty == false || summary.removedLocal.isEmpty == false {
                     model?.syncApplied(changed: summary.changedLocal, removed: summary.removedLocal)
                 }
@@ -389,7 +443,7 @@ final class SyncEngine {
         await refreshUsage()
     }
 
-    private struct Summary { var changedLocal: [String] = [], removedLocal: [String] = [], conflicts = 0, namesProblem: String? }
+    private struct Summary { var changedLocal: [String] = [], removedLocal: [String] = [], conflicts = 0, refused = 0, namesProblem: String? }
 
     private enum LocalRead {
         case missing, unreadable
@@ -414,20 +468,32 @@ final class SyncEngine {
     private func upload(_ p: Project, hash: String, mtime: Double, size: Int, key: SymmetricKey,
                         ifMatch: String?) async throws -> Upload {
         guard let canon = SyncCodec.canonical(p) else { return .skipped }
-        let blob = try SyncCrypto.seal(canon, id: p.id, key: key)
+        if tooBig[p.id]?.hash == hash { return .skipped }
+        let plain = !encrypt
+        let blob = plain ? try SyncCrypto.readable(canon) : try SyncCrypto.seal(canon, id: p.id, key: key)
+        if let max = usage?.maxFile, max > 0, blob.count > max { tooBig[p.id] = (hash, p.name); return .skipped }
         var headers: [String: String] = [:]
         if let ifMatch { headers["If-Match"] = "\"\(ifMatch)\"" } else { headers["If-None-Match"] = "*" }
-        if shareNames { headers["X-Design-Name"] = Self.encodedTitle(p.name) }
-        let r = try await SyncAPI.send("PUT", "api/v1/sync/projects/\(p.id)", body: blob, headers: headers)
+        if sendNames { headers["X-Design-Name"] = Self.encodedTitle(p.name) }
+        let r: SyncAPI.Response
+        do { r = try await SyncAPI.send("PUT", "api/v1/sync/projects/\(p.id)", body: blob, headers: headers) }
+        catch let e as OneAuthAPI.Failure where e.reason == "network" && blob.count > 4_000_000 {
+            // The pass already reached the server: a big upload it cuts off is a size problem, not the connection.
+            tooBig[p.id] = (hash, p.name)
+            return .skipped
+        }
         switch r.status {
         case 200, 201:
             let j = r.json
             state.records[p.id] = SyncRecord(remoteSha: j["sha256"] as? String ?? "", remoteVersion: j["version"] as? Int ?? 0,
-                                             localHash: hash, mtime: mtime, size: size)
+                                             localHash: hash, mtime: mtime, size: size, plain: plain)
+            tooBig[p.id] = nil
+            state.save()   // at once: a later failure in this pass must not forget it (that caused conflict copies)
             return .ok
         case 409, 428: return .conflict
-        case 413 where r.reason == "file_too_large":
-            notice = "“\(p.name)” is too large to sync (limit \((usage?.maxFile ?? 0) / 1_048_576) MB)."
+        // A web server in front of One-Auth refuses big uploads without a reason: that must not stop the other designs.
+        case 413 where r.reason == nil || r.reason == "file_too_large":
+            tooBig[p.id] = (hash, p.name)
             return .skipped
         default:
             try r.require()
@@ -444,7 +510,7 @@ final class SyncEngine {
     private func syncNames(known: Set<String>) async throws {
         for id in state.records.keys.sorted() where known.contains(id) {
             guard let p = Store.load(id) else { continue }
-            let title: Any = shareNames ? p.name : NSNull()
+            let title: Any = sendNames ? p.name : NSNull()
             let body = try JSONSerialization.data(withJSONObject: ["name": title])
             let r = try await SyncAPI.send("PUT", "api/v1/sync/projects/\(id)/meta", body: body, headers: ["Content-Type": "application/json"])
             if r.status == 405 || (r.status == 404 && r.reason == nil) {   // an older server without this endpoint
@@ -452,15 +518,19 @@ final class SyncEngine {
             }
             if r.status != 404 { try r.require() }
         }
-        state.namesSynced = shareNames
+        state.namesSynced = sendNames
     }
 
-    private func download(_ id: String, key: SymmetricKey) async throws -> (Project, sha: String, version: Int) {
+    private func download(_ id: String, key: SymmetricKey) async throws -> (Project, sha: String, version: Int, plain: Bool) {
         let r = try await SyncAPI.send("GET", "api/v1/sync/projects/\(id)")
         try r.require()
+        let plain = SyncCrypto.isReadable(r.data)
+        // With encryption on, only accept readable data for designs this Mac itself uploaded that way: otherwise
+        // the server could slip in content of its own.
+        if plain, encrypt, state.records[id]?.plain != true { throw SyncCrypto.Failure(errorDescription: "unencrypted") }
         do {
             let p = try SyncCodec.unpack(r.data, id: id, key: key)
-            return (p, SyncCodec.hash(r.data), r.version ?? 0)
+            return (p, SyncCodec.hash(r.data), r.version ?? 0, plain)
         } catch let e as SyncCrypto.Failure where e.errorDescription == "wrong_key" {
             needsKey = true
             throw SyncCrypto.Failure(errorDescription: "The sync key on this Mac doesn't match your synced designs. Enter your recovery key in Settings → Accounts.")
@@ -468,29 +538,53 @@ final class SyncEngine {
     }
 
     /// Writes a downloaded design and records it as in sync.
-    private func apply(_ p: Project, sha: String, version: Int) {
+    private func apply(_ p: Project, sha: String, version: Int, plain: Bool) {
+        // Still to be re-uploaded if encryption was switched and this copy is in the old form.
+        let reseal = state.records[p.id]?.reseal == true && plain == encrypt
+        if reseal { rerun = true }
         Store.save(p)
         let s = stamp(p.id)
         let hash = Store.load(p.id).flatMap(SyncCodec.canonical).map(SyncCodec.hash) ?? ""
-        state.records[p.id] = SyncRecord(remoteSha: sha, remoteVersion: version, localHash: hash, mtime: s?.mtime ?? 0, size: s?.size ?? 0)
+        state.records[p.id] = SyncRecord(remoteSha: sha, remoteVersion: version, localHash: hash, mtime: s?.mtime ?? 0, size: s?.size ?? 0,
+                                         plain: plain, reseal: reseal ? true : nil)
+        state.save()
+    }
+
+    /// Whether `old` is just an earlier state of `new`: every version, message and comment of it is in there.
+    static func isContained(_ old: Project, in new: Project) -> Bool {
+        let versions = Set(new.versions.map(\.at)), messages = Set(new.messages.map { "\($0.role)|\($0.at)" })
+        let comments = Set((new.comments ?? []).map { $0.id + $0.text })
+        return old.versions.allSatisfy { versions.contains($0.at) }
+            && old.messages.allSatisfy { messages.contains("\($0.role)|\($0.at)") }
+            && (old.comments ?? []).allSatisfy { comments.contains($0.id + $0.text) }
     }
 
     /// Both sides changed: the newer one stays under the design's name, the other is kept as a copy.
     private func resolveConflict(local: Project, hash: String, mtime: Double, size: Int, remote: Remote, key: SymmetricKey,
                                  summary: inout Summary) async throws {
-        let (theirs, sha, version) = try await download(local.id, key: key)
+        let (theirs, sha, version, plain) = try await download(local.id, key: key)
+        let theirsNewer = theirs.updatedAt > local.updatedAt
+        // Ours goes up first: if it can't (too big), nothing gets replaced, so no copy is needed. Making one anyway
+        // added another on every sync.
+        if !theirsNewer {
+            switch try await upload(local, hash: hash, mtime: mtime, size: size, key: key, ifMatch: sha) {
+            case .ok: break
+            case .skipped: return
+            case .conflict: rerun = true; return
+            }
+        }
+        var copy = theirsNewer ? local : theirs
+        if Self.isContained(copy, in: theirsNewer ? theirs : local) {   // nothing would be lost: no copy
+            if theirsNewer { apply(theirs, sha: sha, version: version, plain: plain); summary.changedLocal.append(local.id) }
+            return
+        }
         summary.conflicts += 1
-        var copy = theirs.updatedAt > local.updatedAt ? local : theirs
         copy.id = UUID().uuidString.lowercased(); copy.name += " (conflict copy)"; copy.archivedAt = nil
         for i in copy.versions.indices { copy.versions[i].session = nil; copy.versions[i].fromSession = nil; copy.versions[i].lane = nil }
         copy.interruptedSession = nil; copy.contexts = nil; copy.freshSession = nil
         Store.save(copy); summary.changedLocal.append(copy.id)
         rerun = true   // the copy is a new design: upload it in a follow-up pass
-        if theirs.updatedAt > local.updatedAt {
-            apply(theirs, sha: sha, version: version); summary.changedLocal.append(local.id)
-        } else if try await upload(local, hash: hash, mtime: mtime, size: size, key: key, ifMatch: sha) == .conflict {
-            rerun = true
-        }
+        if theirsNewer { apply(theirs, sha: sha, version: version, plain: plain); summary.changedLocal.append(local.id) }
         _ = remote
     }
 
@@ -509,73 +603,82 @@ final class SyncEngine {
             let local = readLocal(id, known: known, rec: rec)
             if case .unreadable = local { continue }
 
-            switch local {
-            case .unreadable: continue
+            do {
+                switch local {
+                case .unreadable: continue
 
-            case .missing:
-                if let live {
-                    if rec != nil { // deleted on this Mac: remove it from the cloud (restorable there for a while)
-                        try await SyncAPI.send("DELETE", "api/v1/sync/projects/\(id)").require()
-                        state.records[id] = nil
-                    } else {        // new from another device
-                        let (p, sha, v) = try await download(id, key: key)
-                        apply(p, sha: sha, version: v); summary.changedLocal.append(id)
-                    }
-                } else { state.records[id] = nil }
+                case .missing:
+                    if live != nil {
+                        if rec != nil { // deleted on this Mac: remove it from the cloud (restorable there for a while)
+                            try await SyncAPI.send("DELETE", "api/v1/sync/projects/\(id)").require()
+                            state.records[id] = nil
+                        } else {        // new from another device
+                            let (p, sha, v, plain) = try await download(id, key: key)
+                            apply(p, sha: sha, version: v, plain: plain); summary.changedLocal.append(id)
+                        }
+                    } else { state.records[id] = nil }
 
-            case .present(let hash, let mtime, let size, let loaded):
-                func project() -> Project? { loaded ?? Store.load(id) }
-                let localChanged = rec.map { $0.localHash != hash } ?? true
+                case .present(let hash, let mtime, let size, let loaded):
+                    func project() -> Project? { loaded ?? Store.load(id) }
+                    let localChanged = rec.map { $0.localHash != hash } ?? true
 
-                if let live {
-                    if let rec {
-                        let remoteChanged = rec.remoteSha != live.sha
-                        if localChanged && remoteChanged {
-                            guard let p = project() else { continue }
-                            try await resolveConflict(local: p, hash: hash, mtime: mtime, size: size, remote: live, key: key, summary: &summary)
-                        } else if localChanged {
-                            guard !storageFull, let p = project() else { continue }
-                            switch try await upload(p, hash: hash, mtime: mtime, size: size, key: key, ifMatch: rec.remoteSha) {
-                            case .conflict: rerun = true
-                            default: break
+                    if let live {
+                        if let rec {
+                            let remoteChanged = rec.remoteSha != live.sha
+                            if localChanged && remoteChanged {
+                                guard let p = project() else { continue }
+                                try await resolveConflict(local: p, hash: hash, mtime: mtime, size: size, remote: live, key: key, summary: &summary)
+                            } else if localChanged {
+                                guard !storageFull, let p = project() else { continue }
+                                switch try await upload(p, hash: hash, mtime: mtime, size: size, key: key, ifMatch: rec.remoteSha) {
+                                case .conflict: rerun = true
+                                default: break
+                                }
+                            } else if remoteChanged {
+                                let (p, sha, v, plain) = try await download(id, key: key)
+                                apply(p, sha: sha, version: v, plain: plain); summary.changedLocal.append(id)
+                            } else if rec.reseal == true {
+                                guard !storageFull, let p = project() else { continue }
+                                if try await upload(p, hash: hash, mtime: mtime, size: size, key: key, ifMatch: rec.remoteSha) == .conflict { rerun = true }
+                            } else if rec.mtime != mtime || rec.size != size {
+                                state.records[id]?.mtime = mtime; state.records[id]?.size = size
                             }
-                        } else if remoteChanged {
-                            let (p, sha, v) = try await download(id, key: key)
-                            apply(p, sha: sha, version: v); summary.changedLocal.append(id)
-                        } else if rec.mtime != mtime || rec.size != size {
-                            state.records[id]?.mtime = mtime; state.records[id]?.size = size
+                        } else {
+                            // First time this Mac sees both sides (e.g. iCloud already copied the file): same content = in sync.
+                            let (theirs, sha, v, plain) = try await download(id, key: key)
+                            if SyncCodec.canonical(theirs).map(SyncCodec.hash) == hash {
+                                state.records[id] = SyncRecord(remoteSha: sha, remoteVersion: v, localHash: hash, mtime: mtime, size: size, plain: plain,
+                                                               reseal: plain == encrypt ? true : nil)
+                                if plain == encrypt { rerun = true }
+                            } else if let p = project() {
+                                try await resolveConflict(local: p, hash: hash, mtime: mtime, size: size, remote: live, key: key, summary: &summary)
+                            }
+                        }
+                    } else if let r, r.deleted {
+                        if rec != nil && !localChanged {   // deleted on another device and untouched here: follow (into the Trash)
+                            _ = Store.trash(id); state.records[id] = nil; summary.removedLocal.append(id)
+                        } else {                      // edited here, or restored here: keep it and bring the cloud copy back
+                            guard !storageFull, let p = project() else { continue }
+                            try await SyncAPI.send("POST", "api/v1/sync/projects/\(id)/restore").require()
+                            if try await upload(p, hash: hash, mtime: mtime, size: size, key: key, ifMatch: r.sha) == .conflict { rerun = true }
                         }
                     } else {
-                        // First time this Mac sees both sides (e.g. iCloud already copied the file): same content = in sync.
-                        let (theirs, sha, v) = try await download(id, key: key)
-                        if SyncCodec.canonical(theirs).map(SyncCodec.hash) == hash {
-                            state.records[id] = SyncRecord(remoteSha: sha, remoteVersion: v, localHash: hash, mtime: mtime, size: size)
-                        } else if let p = project() {
-                            try await resolveConflict(local: p, hash: hash, mtime: mtime, size: size, remote: live, key: key, summary: &summary)
+                        // Not in the cloud. New here, or removed from the cloud (e.g. from the dashboard) while unchanged here.
+                        if rec != nil && !localChanged { continue }
+                        guard !storageFull, let p = project() else { continue }
+                        state.records[id] = nil
+                        do { _ = try await upload(p, hash: hash, mtime: mtime, size: size, key: key, ifMatch: nil) }
+                        catch let f as OneAuthAPI.Failure where f.reason == "quota_exceeded" {
+                            storageFull = true
+                            error = OneAuthAPI.message(for: "quota_exceeded")
                         }
                     }
-                } else if let r, r.deleted {
-                    if rec != nil && !localChanged {   // deleted on another device and untouched here: follow (into the Trash)
-                        _ = Store.trash(id); state.records[id] = nil; summary.removedLocal.append(id)
-                    } else {                      // edited here, or restored here: keep it and bring the cloud copy back
-                        guard !storageFull, let p = project() else { continue }
-                        try await SyncAPI.send("POST", "api/v1/sync/projects/\(id)/restore").require()
-                        if try await upload(p, hash: hash, mtime: mtime, size: size, key: key, ifMatch: r.sha) == .conflict { rerun = true }
-                    }
-                } else {
-                    // Not in the cloud. New here, or removed from the cloud (e.g. from the dashboard) while unchanged here.
-                    if rec != nil && !localChanged { continue }
-                    guard !storageFull, let p = project() else { continue }
-                    state.records[id] = nil
-                    do { _ = try await upload(p, hash: hash, mtime: mtime, size: size, key: key, ifMatch: nil) }
-                    catch let f as OneAuthAPI.Failure where f.reason == "quota_exceeded" {
-                        storageFull = true
-                        error = OneAuthAPI.message(for: "quota_exceeded")
-                    }
                 }
+            } catch let f as SyncCrypto.Failure where f.errorDescription == "unencrypted" {
+                summary.refused += 1
             }
         }
-        if (state.namesSynced ?? false) != shareNames {
+        if (state.namesSynced ?? false) != sendNames {
             do { try await syncNames(known: known) } catch { summary.namesProblem = error.localizedDescription }
         }
         state.save()
@@ -590,6 +693,7 @@ struct SyncSettingsSection: View {
     @State private var account = OneAuthAccount.shared
     @State private var recoveryInput = ""
     @State private var confirmDelete = false
+    @State private var confirmDecrypt = false
     @State private var unlocking = false
 
     var body: some View {
@@ -599,7 +703,7 @@ struct SyncSettingsSection: View {
             })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sync designs")
-                    Text("End-to-end encrypted").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Text(sync.encrypt ? "End-to-end encrypted" : "Not encrypted").font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
             .disabled(!account.isSignedIn)
@@ -626,8 +730,13 @@ struct SyncSettingsSection: View {
         LabeledContent("Status") {
             HStack(spacing: 6) {
                 if sync.syncing { ProgressView().controlSize(.small); Text("Syncing…") }
+                else if sync.paused { Text("Paused") }
                 else if let d = sync.lastSync { Text("Last synced \(d.formatted(.relative(presentation: .named)))") }
                 else { Text("Not synced yet") }
+                Button { sync.paused.toggle() } label: {
+                    Label(sync.paused ? "Resume" : "Pause", systemImage: sync.paused ? "play.fill" : "pause.fill")
+                }
+                .controlSize(.small)
             }
             .foregroundStyle(.secondary)
         }
@@ -640,16 +749,33 @@ struct SyncSettingsSection: View {
             }
             .padding(.vertical, 2)
         }
-        Toggle(isOn: Binding(get: { sync.shareNames }, set: { sync.shareNames = $0 })) {
+        Toggle(isOn: Binding(get: { sync.encrypt }, set: { on in
+            if on { sync.encrypt = true } else { confirmDecrypt = true }
+        })) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Show design names on one-auth.net")
-                Text("Sends each design's title unencrypted so the website can list it.")
+                Text("Encrypt designs")
+                Text("Turn off to preview and edit on one-auth.net.")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+        }
+        .confirmationDialog("Turn off encryption?", isPresented: $confirmDecrypt, titleVisibility: .visible) {
+            Button("Turn Off Encryption", role: .destructive) { sync.encrypt = false }
+        } message: {
+            Text("One-Auth will be able to read your synced designs, including their chats.")
+        }
+        if !sync.encrypt { RemotePromptsToggle() }
+        if sync.encrypt {
+            Toggle(isOn: Binding(get: { sync.shareNames }, set: { sync.shareNames = $0 })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Show design names on one-auth.net")
+                    Text("Sends each design's title unencrypted so the website can list it.")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
             }
         }
         HStack {
             Button { Task { await sync.syncNow() } } label: { Label("Sync Now", systemImage: "arrow.triangle.2.circlepath") }
-                .disabled(sync.syncing)
+                .disabled(sync.syncing || sync.paused)
             Button { sync.showRecovery = true } label: { Label("Recovery Key…", systemImage: "key") }
             Spacer()
             Button(role: .destructive) { confirmDelete = true } label: { Label("Delete Cloud Data…", systemImage: "trash") }
@@ -750,11 +876,12 @@ struct PlanBadge: View {
 }
 
 /// One quiet line of text just above the sidebar footer: how sync is doing (only while sync is on).
-/// A problem shows a warning triangle; clicking it explains what went wrong.
+/// Clicking it shows the details; a problem adds a warning triangle.
 struct SyncStatusLine: View {
     @State private var sync = SyncEngine.shared
     @State private var account = OneAuthAccount.shared
-    @State private var showError = false
+    @State private var showInfo = false
+    @State private var hover = false
 
     private var problem: Bool { sync.problemMessage != nil }
     /// Layout checks (`DESIGN_STUDIO_DEMO_SYNC=1`) show the line without a real account.
@@ -763,65 +890,95 @@ struct SyncStatusLine: View {
     var body: some View {
         if (sync.enabled && account.isSignedIn) || Self.demo {
             TimelineView(.periodic(from: .now, by: 30)) { _ in   // keeps "2 min ago" fresh
-                Group {
-                    if problem {
-                        Button { showError.toggle() } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                Text(sync.needsKey ? "Sync needs your recovery key" : "Sync problem")
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.orange)
-                        .help("Click to see what went wrong")
-                        .popover(isPresented: $showError, arrowEdge: .top) { SyncProblemPopover { showError = false } }
-                    } else {
-                        HStack(spacing: 5) {
-                            if sync.syncing { ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 10, height: 10) }
-                            Text(text)
-                        }
-                        .foregroundStyle(Color.secondary.opacity(0.8))
+                Button { showInfo.toggle() } label: {
+                    HStack(spacing: 5) {
+                        if problem { Image(systemName: "exclamationmark.triangle.fill") }
+                        else if sync.paused { Image(systemName: "pause.fill").font(.system(size: 8)) }
+                        else if sync.syncing { ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 10, height: 10) }
+                        Text(text)
                     }
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(problem ? Color.orange : hover ? Color.primary : Color.secondary.opacity(0.8))
+                .onHover { hover = $0 }
+                .help("Show sync status")
+                .popover(isPresented: $showInfo, arrowEdge: .top) { SyncInfoPopover { showInfo = false } }
                 .font(.system(size: 10.5))
                 .lineLimit(1)
-                .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.horizontal, 14).padding(.top, 5).padding(.bottom, 7)
+                .padding(.horizontal, 6).padding(.top, 3).padding(.bottom, 5)
             }
-            .onChange(of: problem) { _, now in if !now { showError = false } }
         }
     }
 
     private var text: String {
+        if problem { return sync.needsKey ? "Sync needs your recovery key" : "Sync problem" }
+        if sync.paused { return "Sync paused" }
         if sync.syncing { return "Syncing…" }
         return sync.lastSync.map { "Synced \($0.formatted(.relative(presentation: .named)))" } ?? "Sync on"
     }
 }
 
-/// What the sync problem is, with a way to retry or fix it.
-struct SyncProblemPopover: View {
+/// How sync is doing: last run, storage, encryption, and any problem, with a way to run it again.
+struct SyncInfoPopover: View {
     var close: () -> Void
     @State private var sync = SyncEngine.shared
 
     var body: some View {
+        let problem = sync.problemMessage
         VStack(alignment: .leading, spacing: 10) {
-            Label("Sync problem", systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 13, weight: .semibold)).foregroundStyle(.orange)
-            Text(sync.problemMessage ?? "Everything is fine now.")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
-                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button { Task { await sync.syncNow() } } label: { Label("Try Again", systemImage: "arrow.triangle.2.circlepath") }
-                    .buttonStyle(.borderedProminent)   // solid accent with white text: readable on the dark popover
-                    .disabled(sync.syncing)
+                Label(problem != nil ? "Sync problem" : sync.paused ? "Sync paused" : sync.syncing ? "Syncing…" : "Sync on",
+                      systemImage: problem != nil ? "exclamationmark.triangle.fill" : sync.paused ? "pause.circle.fill"
+                          : sync.syncing ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(problem != nil ? Color.orange : Color.primary)
+                Spacer()
+                if let u = sync.usage { PlanBadge(tier: u.tier) }
+            }
+            if let message = problem ?? sync.notice {
+                Text(message)
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                row("Last synced", sync.lastSync?.formatted(date: .abbreviated, time: .shortened) ?? "Not yet")
+                if let u = sync.usage { row("Designs in cloud", "\(u.projects)") }
+                row("Encryption", sync.encrypt ? "End-to-end" : "Off")
+                if let u = sync.usage {
+                    row("Storage", "\(SyncSettingsSection.size(u.used)) of \(SyncSettingsSection.size(u.limit))")
+                    ProgressView(value: Double(min(u.used, u.limit)), total: Double(max(u.limit, 1)))
+                }
+            }
+            HStack {
+                if sync.paused {
+                    Button { sync.paused = false } label: { Label("Resume", systemImage: "play.fill") }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button { Task { await sync.syncNow() } } label: { Label(problem != nil ? "Try Again" : "Sync Now", systemImage: "arrow.triangle.2.circlepath") }
+                        .buttonStyle(.borderedProminent)   // solid accent with white text: readable on the dark popover
+                        .disabled(sync.syncing)
+                    Button { sync.paused = true } label: { Label("Pause", systemImage: "pause.fill") }
+                        .buttonStyle(.bordered).tint(.primary)
+                }
                 SettingsLink { Text("Settings…") }
                     .buttonStyle(.bordered).tint(.primary)   // outlined, in the normal text colour
                     .simultaneousGesture(TapGesture().onEnded { UserDefaults.standard.set("Accounts", forKey: "settingsPane"); close() })
             }
+            .frame(maxWidth: .infinity)
         }
         .padding(14)
         .frame(width: 290)
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label).foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+        }
+        .font(.system(size: 12))
     }
 }

@@ -8,7 +8,6 @@ import AppKit
 struct CodeEditorView: View {
     @Environment(AppModel.self) private var model
     let file: AppModel.OpenFile
-    @State private var showDiff = false
     @AppStorage("codeWrapLines") private var wrap = false
     @State private var base: Base = .previous
 
@@ -25,7 +24,7 @@ struct CodeEditorView: View {
         VStack(spacing: 0) {
             header(dirty: dirty)
             Divider()
-            if showDiff {
+            if model.codeShowsDiff {
                 diff
             } else {
                 CodeTextView(text: Binding(get: { model.codeDraft }, set: { model.codeDraft = $0 }), language: CodeLanguage(path: path), wrap: wrap)
@@ -33,6 +32,10 @@ struct CodeEditorView: View {
                     .clipped()
             }
         }
+        .onChange(of: model.codeShowsDiff, initial: true) { _, on in
+            if on { base = dirty || previousText == nil ? .saved : .previous }
+        }
+        .onDisappear { model.codeShowsDiff = false }
     }
 
     private func header(dirty: Bool) -> some View {
@@ -41,7 +44,7 @@ struct CodeEditorView: View {
             Text(path).font(.system(size: 12.5, weight: .medium, design: .monospaced)).lineLimit(1).truncationMode(.middle)
             if dirty { Circle().fill(Color.yellow).frame(width: 7, height: 7).help("Unsaved edits") }
             Spacer(minLength: 8)
-            if showDiff {
+            if model.codeShowsDiff {
                 Menu {
                     ForEach(Base.allCases, id: \.self) { b in
                         Button(b.rawValue) { base = b }.disabled(b == .previous && previousText == nil)
@@ -57,30 +60,6 @@ struct CodeEditorView: View {
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
-            if !showDiff {
-                Button { wrap.toggle() } label: { Label("Wrap", systemImage: "arrow.turn.down.left") }
-                    .buttonStyle(HeaderPillButtonStyle(active: wrap)).help("Line wrapping")
-            }
-            HStack(spacing: 2) {
-                ForEach([(false, "Code"), (true, "Diff")], id: \.0) { on, title in
-                    Button(title) { showDiff = on }
-                        .buttonStyle(HeaderPillButtonStyle(active: showDiff == on, plain: true))
-                }
-            }
-            .padding(2)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
-            .onChange(of: showDiff) { _, on in if on { base = dirty || previousText == nil ? .saved : .previous } }
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(model.codeDraft, forType: .string)
-            } label: { Label("Copy", systemImage: "doc.on.doc") }
-                .buttonStyle(HeaderPillButtonStyle()).help("Copy file")
-            Button("Save as New Version") { model.saveCode() }
-                .buttonStyle(HeaderPillButtonStyle(prominent: true))
-                .disabled(!dirty || model.isGeneratingHere)
-                .help("Save (⌘S)")
-            Button { if model.confirmLeaveCode() { model.openFile = nil } } label: { Label("Close", systemImage: "xmark") }
-                .buttonStyle(HeaderPillButtonStyle()).help("Show design (⌥⌘U)")
         }
         .padding(.horizontal, 14).frame(height: 42)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -131,7 +110,7 @@ struct CodeTextView: NSViewRepresentable {
         tv.isVerticallyResizable = true
         tv.string = text
 
-        let sv = NSScrollView()
+        let sv = CodeScrollView()
         sv.documentView = tv
         sv.hasVerticalScroller = true
         sv.hasHorizontalScroller = true
@@ -155,6 +134,7 @@ struct CodeTextView: NSViewRepresentable {
         if context.coordinator.wrapped != wrap {
             context.coordinator.wrapped = wrap
             Self.setWrap(wrap, tv, sv)
+            (sv as? CodeScrollView)?.showLineStart()
         }
         guard tv.string != text else { return }
         let sel = tv.selectedRange()
@@ -197,6 +177,23 @@ struct CodeTextView: NSViewRepresentable {
             SyntaxHighlighter.apply(to: tv.textStorage!, language: parent.language)
             parent.text = tv.string
         }
+    }
+}
+
+/// The line numbers lie over the left edge of the text area, so the start of a line is at a negative scroll position.
+/// AppKit opens at 0, which hides the first characters of every line behind them.
+final class CodeScrollView: NSScrollView {
+    private var atLineStart = false
+
+    func showLineStart() { atLineStart = false; needsLayout = true }
+
+    override func layout() {
+        super.layout()
+        let inset = contentView.contentInsets.left
+        guard !atLineStart, contentView.bounds.width > 0, inset > 0 else { return }
+        atLineStart = true
+        contentView.scroll(to: NSPoint(x: -inset, y: contentView.bounds.minY))
+        reflectScrolledClipView(contentView)
     }
 }
 
@@ -398,24 +395,5 @@ enum SyntaxHighlighter {
             paint([htmlComment], full)
         }
         storage.endEditing()
-    }
-}
-
-/// Compact rounded button used in the code editor's header, in the same style as the app's other pills.
-struct HeaderPillButtonStyle: ButtonStyle {
-    var prominent = false
-    var active = false
-    var plain = false   // segment inside a group: no chrome of its own unless active
-    @Environment(\.isEnabled) private var enabled
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .labelStyle(.titleAndIcon)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(prominent ? Color.white : active ? Color.primary : plain ? Color.secondary : Color.primary)
-            .padding(.horizontal, plain ? 12 : 10).frame(height: plain ? 22 : 26)
-            .background(RoundedRectangle(cornerRadius: plain ? 6 : 7, style: .continuous)
-                .fill(prominent ? Color.appAccent : active ? Color.primary.opacity(plain ? 0.14 : 0.12) : plain ? .clear : Color.primary.opacity(0.07)))
-            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
-            .contentShape(Rectangle())
     }
 }

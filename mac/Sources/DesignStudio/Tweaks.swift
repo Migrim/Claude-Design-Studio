@@ -277,8 +277,9 @@ let textEditJS = """
   addEventListener('mousemove', (e) => {
     if (!on) return;
     const t = target(e.target);
-    setHover(t && !(cur && cur.contains(t)) ? t : null);
+    setHover(t && !(cur && cur.contains(t)) && !window.__ldsWhole?.(t) ? t : null);
   }, true);
+  addEventListener('ldsleave', () => setHover(null));
   addEventListener('mousedown', (e) => {
     if (!on) return;
     e.stopPropagation();

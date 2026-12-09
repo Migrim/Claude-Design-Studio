@@ -6,8 +6,17 @@ import AppKit
 struct EditPanel: View {
     @Environment(AppModel.self) private var model
     @AppStorage("tweaksEnabled") private var tweaksEnabled = true
+    @AppStorage("editLayersOpen") private var showLayers = false
 
     var body: some View {
+        VStack(spacing: 0) {
+            if model.currentVersion != nil && showLayers { LayersList() } else { panel }
+        }
+        .background(UndoKeys(model: model))
+        .disabled(model.isGeneratingHere)
+    }
+
+    private var panel: some View {
         Group {
             if model.currentVersion == nil {
                 VStack(spacing: 8) {
@@ -18,7 +27,7 @@ struct EditPanel: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let s = model.editSelection {
                 ElementInspector(sel: s)
-                    .id(s.selector)
+                    .id("\(s.selector) \(model.editTargetKey ?? "")")
             } else if tweaksEnabled {
                 VStack(spacing: 0) {
                     ScrollView {
@@ -29,7 +38,8 @@ struct EditPanel: View {
                         }
                     }
                     PageControlsButton(curated: !model.tweaks.isEmpty)
-                        .padding(10)
+                        .padding([.horizontal, .bottom], 12)
+                        .padding(.top, 8)
                 }
             } else {
                 Text("No element selected")
@@ -37,7 +47,6 @@ struct EditPanel: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .disabled(model.isGeneratingHere)
     }
 }
 
@@ -47,6 +56,7 @@ private struct ElementInspector: View {
     @Environment(AppModel.self) private var model
     let sel: ElementSelection
     @State private var ask = ""
+    @FocusState private var asking: Bool
     @State private var dropping = false
 
     private func px(_ prop: String) -> Double? { Tweaks.number(model.elementValue(prop))?.0 }
@@ -68,6 +78,20 @@ private struct ElementInspector: View {
         }
     }
 
+    /// Written the way the page reports them back, so a saved choice is still recognised.
+    private static let shadows: [(name: String, css: String)] = [
+        ("None", "none"),
+        ("Soft", "rgba(0, 0, 0, 0.08) 0px 2px 8px 0px"),
+        ("Medium", "rgba(0, 0, 0, 0.14) 0px 8px 24px 0px"),
+        ("Strong", "rgba(0, 0, 0, 0.24) 0px 16px 48px 0px"),
+    ]
+
+    private func blur(_ prop: String) -> Double {
+        let v = model.elementValue(prop)
+        guard let r = v.range(of: "blur(") else { return 0 }
+        return Tweaks.number(String(v[r.upperBound...].prefix { $0 != ")" }))?.0 ?? 0
+    }
+
     private var isFlexOrGrid: Bool { let d = model.elementValue("display"); return d.contains("flex") || d.contains("grid") }
 
     var body: some View {
@@ -80,13 +104,15 @@ private struct ElementInspector: View {
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 Button { model.selectElement(sel.parent) } label: { Image(systemName: "arrow.up.left") }
-                    .buttonStyle(.borderless).disabled(sel.parent.isEmpty)
+                    .buttonStyle(.borderless).foregroundStyle(.secondary).disabled(sel.parent.isEmpty)
                     .help("Select the parent element")
                 Button { model.editSelection = nil } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.borderless).foregroundStyle(.secondary)
                     .help("Deselect (Esc)")
             }
             .padding(.horizontal, 14).frame(height: 40)
+            Divider()
+            TargetBar(sel: sel)
             Divider()
 
             ScrollView {
@@ -117,6 +143,11 @@ private struct ElementInspector: View {
                                         range: -20...40, commit: setPx("letter-spacing"))
                         }
                         Row("Color") { ColorField(value: model.elementValue("color")) { set("color", $0) } }
+                        ValueRow("Font", "font-family", width: 160)
+                        ChoiceRow("Style", "font-style", ["normal", "italic"])
+                        ChoiceRow("Case", "text-transform", ["none", "uppercase", "lowercase", "capitalize"])
+                        ChoiceRow("Decoration", "text-decoration-line", ["none", "underline", "line-through", "overline"])
+                        ValueRow("Text shadow", "text-shadow", width: 160)
                         Row("Align") {
                             Picker("", selection: Binding(get: { align }, set: { set("text-align", $0) })) {
                                 Image(systemName: "text.alignleft").tag("left")
@@ -124,7 +155,7 @@ private struct ElementInspector: View {
                                 Image(systemName: "text.alignright").tag("right")
                                 Image(systemName: "text.justify").tag("justify")
                             }
-                            .pickerStyle(.segmented).labelsHidden().fixedSize()
+                            .pickerStyle(.segmented).labelsHidden().fixedSize().tint(Color.appAccent)
                         }
                     }
 
@@ -132,13 +163,35 @@ private struct ElementInspector: View {
                         Row("Background") {
                             ColorField(value: model.elementValue("background-color"), allowNone: true) { set("background-color", $0) }
                         }
+                        ValueRow("Image", "background-image", width: 160)
+                        GradientEditor()
                         Row("Opacity") {
                             Slider(value: Binding(get: { Double(model.elementValue("opacity")) ?? 1 },
                                                   set: { set("opacity", Tweaks.format(($0 * 100).rounded() / 100, unit: "")) }), in: 0...1)
-                                .controlSize(.small)
+                                .controlSize(.small).tint(Color.appAccent)
                             Text("\(Int(((Double(model.elementValue("opacity")) ?? 1) * 100).rounded()))%")
                                 .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary).frame(width: 34, alignment: .trailing)
                         }
+                    }
+
+                    EditSection("Layout") {
+                        ChoiceRow("Display", "display", ["block", "inline", "inline-block", "flex", "inline-flex", "grid", "none"])
+                        if isFlexOrGrid {
+                            if model.elementValue("display").contains("grid") {
+                                ValueRow("Columns", "grid-template-columns", width: 160)
+                            } else {
+                                ChoiceRow("Direction", "flex-direction", ["row", "row-reverse", "column", "column-reverse"])
+                                ChoiceRow("Wrap", "flex-wrap", ["nowrap", "wrap"])
+                            }
+                            ChoiceRow("Justify", "justify-content", ["normal", "flex-start", "center", "flex-end", "space-between", "space-around", "space-evenly"])
+                            ChoiceRow("Align items", "align-items", ["normal", "stretch", "flex-start", "center", "flex-end", "baseline"])
+                        }
+                        ChoiceRow("Position", "position", ["static", "relative", "absolute", "fixed", "sticky"])
+                        if !["", "static"].contains(model.elementValue("position")) {
+                            ForEach(["top", "right", "bottom", "left"], id: \.self) { ValueRow($0.capitalized, $0, pixels: true) }
+                        }
+                        ValueRow("Layer", "z-index")
+                        ChoiceRow("Overflow", "overflow", ["visible", "hidden", "scroll", "auto"])
                     }
 
                     EditSection("Spacing") {
@@ -160,17 +213,43 @@ private struct ElementInspector: View {
                             }
                             ColorField(value: model.elementValue("border-top-color"), compact: true) { set("border-color", $0) }
                         }
+                        ChoiceRow("Border style", "border-top-style", ["none", "solid", "dashed", "dotted", "double"], writes: "border-style")
+                        Row("Shadow") {
+                            let now = model.elementValue("box-shadow").isEmpty ? "none" : model.elementValue("box-shadow")
+                            Picker("", selection: Binding(get: { now }, set: { set("box-shadow", $0) })) {
+                                ForEach(Self.shadows, id: \.css) { Text($0.name).tag($0.css) }
+                                if !Self.shadows.contains(where: { $0.css == now }) { Text("Custom").tag(now) }
+                            }
+                            .labelsHidden().fixedSize()
+                        }
+                        ShadowEditor()
                     }
 
                     EditSection("Size") {
                         Row("Width") { SizeField(value: model.elementValue("width")) { set("width", $0) } }
                         Row("Height") { SizeField(value: model.elementValue("height")) { set("height", $0) } }
+                        ValueRow("Min width", "min-width", pixels: true)
+                        ValueRow("Max width", "max-width", pixels: true)
+                        ValueRow("Min height", "min-height", pixels: true)
+                        ValueRow("Max height", "max-height", pixels: true)
                         Toggle("Hide this element", isOn: Binding(
                             get: { model.elementValue("display") == "none" },
                             set: { set("display", $0 ? "none" : "") }))
-                            .toggleStyle(.checkbox)
+                            .toggleStyle(.checkbox).tint(Color.appAccent)
                             .font(.system(size: 12))
                     }
+
+                    EditSection("Effects") {
+                        Row("Blur") { NumberField(value: blur("filter"), range: 0...200) { set("filter", $0 > 0 ? "blur(\(Tweaks.format($0, unit: "px")))" : "none") } }
+                        Row("Backdrop blur") { NumberField(value: blur("backdrop-filter"), range: 0...200) { set("backdrop-filter", $0 > 0 ? "blur(\(Tweaks.format($0, unit: "px")))" : "none") } }
+                        ValueRow("Rotate", "rotate")
+                        ValueRow("Scale", "scale")
+                        ChoiceRow("Blend", "mix-blend-mode", ["normal", "multiply", "screen", "overlay", "darken", "lighten", "difference"])
+                        ChoiceRow("Cursor", "cursor", ["auto", "default", "pointer", "text", "move", "grab", "not-allowed"])
+                        ValueRow("Transition", "transition", width: 160)
+                    }
+
+                    EditSection("CSS") { CustomCSS() }
 
                     if model.selectedElementEdited {
                         Button(role: .destructive) { model.resetSelectedElement() } label: {
@@ -181,38 +260,45 @@ private struct ElementInspector: View {
                 }
                 .padding(14)
             }
+            .tint(.primary)   // menus and links in the text colour; the accent stays for sending
 
             Divider()
             // Ask Claude about this element (the answer appears in the chat). Images can be attached or dropped.
             VStack(alignment: .leading, spacing: 8) {
-            if !model.attachments.isEmpty { AttachmentChips() }
-            HStack(spacing: 8) {
-                Button { model.pickImages() } label: { Image(systemName: "paperclip") }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .help("Attach images")
+                if !model.attachments.isEmpty { AttachmentChips() }
                 TextField("Ask Claude to change this \(sel.tag)…", text: $ask, axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 14))
                     .lineLimit(1...4)
+                    .focused($asking)
+                    .shiftReturnNewline()
                     .onSubmit(send)
-                Button(action: send) {
-                    Image(systemName: "arrow.up").font(.system(size: 12, weight: .semibold))
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(ask.trimmingCharacters(in: .whitespaces).isEmpty ? Color.secondary.opacity(0.3) : Color.appAccent))
-                        .foregroundStyle(.white)
+                HStack(spacing: 8) {
+                    Button { model.pickImages() } label: {
+                        Image(systemName: "paperclip")
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 22, height: 22)
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(0.05)))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Attach images")
+                    Spacer()
+                    Button(action: send) {
+                        Image(systemName: "arrow.up").font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(ask.trimmingCharacters(in: .whitespaces).isEmpty ? Color.secondary.opacity(0.35) : Color.appAccent))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(ask.trimmingCharacters(in: .whitespaces).isEmpty || model.isGenerating)
+                    .help("Send")
                 }
-                .buttonStyle(.plain)
-                .disabled(ask.trimmingCharacters(in: .whitespaces).isEmpty || model.isGenerating)
-                .help("Send")
             }
-            }
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(dropping ? Color.appAccent : Color.primary.opacity(0.12),
-                              style: StrokeStyle(lineWidth: dropping ? 1.5 : 1, dash: dropping ? [5] : [])))
+            .promptBox(focused: asking, dropping: dropping)
             .onDrop(of: [.image, .fileURL], isTargeted: $dropping) { model.handleImageDrop($0) }
-            .padding(10)
+            .padding([.horizontal, .bottom], 12)
+            .padding(.top, 8)
         }
     }
 
@@ -268,14 +354,17 @@ private struct PageControlsButton: View {
     @Environment(AppModel.self) private var model
     var curated: Bool
     @State private var wishes = ""
+    @FocusState private var focused: Bool
 
     var body: some View {
         let busy = model.addingControlsID == model.selectedID && model.addingControlsID != nil
-        HStack(spacing: 8) {
+        VStack(alignment: .trailing, spacing: 8) {
             TextField(busy ? "Adding page controls…" : "Describe the page controls you want…", text: $wishes, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
+                .font(.system(size: 14))
                 .lineLimit(1...4)
+                .focused($focused)
+                .shiftReturnNewline()
                 .onSubmit(send)
                 .disabled(busy)
             Button(action: send) {
@@ -292,8 +381,7 @@ private struct PageControlsButton: View {
                   ? (curated ? "Let Claude curate the page controls" : "Let Claude add page controls")
                   : "Add these page controls")
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
+        .promptBox(focused: focused)
     }
 
     private func send() {
@@ -309,6 +397,7 @@ private struct PageControlsButton: View {
 struct EditSection<Content: View>: View {
     var title: String
     @ViewBuilder var content: Content
+    @AppStorage("editClosedSections") private var closed = ""
 
     init(_ title: String, @ViewBuilder content: () -> Content) {
         self.title = title
@@ -317,10 +406,22 @@ struct EditSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text(title.uppercased())
-                .font(.system(size: 10.5, weight: .semibold)).tracking(0.4)
+            let isClosed = closed.split(separator: ",").contains(Substring(title))
+            Button {
+                var set = Set(closed.split(separator: ",").map(String.init))
+                if set.remove(title) == nil { set.insert(title) }
+                closed = set.sorted().joined(separator: ",")
+            } label: {
+                HStack(spacing: 5) {
+                    Text(title.uppercased()).font(.system(size: 10.5, weight: .semibold)).tracking(0.4)
+                    Image(systemName: isClosed ? "chevron.right" : "chevron.down").font(.system(size: 8, weight: .bold))
+                    Spacer(minLength: 0)
+                }
                 .foregroundStyle(.secondary)
-            content
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if !isClosed { content }
         }
     }
 }
@@ -341,6 +442,88 @@ private struct Row<Content: View>: View {
             content
             Spacer(minLength: 0)
         }
+    }
+}
+
+/// A property with a fixed set of values; anything else the page uses stays selectable.
+private struct ChoiceRow: View {
+    @Environment(AppModel.self) private var model
+    var label: String, prop: String, options: [String]
+    var writes: String?
+
+    init(_ label: String, _ prop: String, _ options: [String], writes: String? = nil) {
+        self.label = label; self.prop = prop; self.options = options; self.writes = writes
+    }
+
+    var body: some View {
+        let now = writes.flatMap { model.elementOverrides[$0] } ?? model.elementValue(prop)
+        Row(label) {
+            Picker("", selection: Binding(get: { now }, set: { model.setElementStyle([writes ?? prop: $0]) })) {
+                ForEach(options, id: \.self) { Text($0).tag($0) }
+                if !options.contains(now) { Text(now.isEmpty ? "–" : now).tag(now) }
+            }
+            .labelsHidden().fixedSize()
+        }
+    }
+}
+
+/// A property typed as CSS. With `pixels`, a bare number means px.
+private struct ValueRow: View {
+    @Environment(AppModel.self) private var model
+    var label: String, prop: String
+    var width: CGFloat
+    var pixels: Bool
+
+    init(_ label: String, _ prop: String, width: CGFloat = 96, pixels: Bool = false) {
+        self.label = label; self.prop = prop; self.width = width; self.pixels = pixels
+    }
+
+    var body: some View {
+        Row(label) {
+            TweakTextField(value: model.elementValue(prop)) { v in
+                model.setElementStyle([prop: pixels && Double(v) != nil ? v + "px" : v])
+            }
+            .frame(width: width)
+        }
+    }
+}
+
+/// Any CSS property: the element's own declarations, editable, and a field to add more.
+private struct CustomCSS: View {
+    @Environment(AppModel.self) private var model
+    @State private var new = ""
+
+    var body: some View {
+        let own = model.elementOverrides
+        ForEach(own.keys.sorted(), id: \.self) { prop in
+            HStack(spacing: 6) {
+                Text(prop).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).frame(width: 112, alignment: .leading).help(prop)
+                TweakTextField(value: own[prop] ?? "") { add("\(prop): \($0)") }
+                Button { model.setElementStyle([prop: ""]) } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).foregroundStyle(.secondary)
+                    .help("Remove").accessibilityLabel("Remove \(prop)")
+            }
+        }
+        TextField("property: value", text: $new)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 11.5, design: .monospaced))
+            .onSubmit { if add(new) { new = "" } }
+    }
+
+    /// Takes one or more "property: value" pairs. Braces and tags would break the saved style block.
+    @discardableResult private func add(_ text: String) -> Bool {
+        guard !text.contains(where: { "{}<>".contains($0) }) else { return false }
+        var props: [String: String] = [:]
+        for decl in text.split(separator: ";") {
+            let parts = decl.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard let name = parts.first, !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return false }
+            props[name.hasPrefix("--") ? name : name.lowercased()] = parts.count == 2
+                ? parts[1].replacingOccurrences(of: "!important", with: "").trimmingCharacters(in: .whitespaces) : ""
+        }
+        guard !props.isEmpty, text.contains(":") else { return false }
+        model.setElementStyle(props)
+        return true
     }
 }
 

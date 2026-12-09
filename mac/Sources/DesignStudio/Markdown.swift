@@ -16,7 +16,7 @@ struct MarkdownText: View {
     }
 
     var body: some View {
-        let blocks = Self.parse(text)
+        let blocks = Self.blocks(text)
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in view(b) }
         }
@@ -53,8 +53,23 @@ struct MarkdownText: View {
         }
     }
 
+    /// Parsing is repeated on every redraw of the chat, so results are kept.
+    private final class Cached<T> { let value: T; init(_ value: T) { self.value = value } }
+    private static let blockCache: NSCache<NSString, Cached<[Block]>> = { let c = NSCache<NSString, Cached<[Block]>>(); c.countLimit = 500; return c }()
+    private static let inlineCache: NSCache<NSString, Cached<AttributedString>> = { let c = NSCache<NSString, Cached<AttributedString>>(); c.countLimit = 3000; return c }()
+
+    private static func blocks(_ text: String) -> [Block] {
+        if let c = blockCache.object(forKey: text as NSString) { return c.value }
+        let out = parse(text)
+        blockCache.setObject(Cached(out), forKey: text as NSString)
+        return out
+    }
+
     static func inline(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+        if let c = inlineCache.object(forKey: s as NSString) { return c.value }
+        let out = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+        inlineCache.setObject(Cached(out), forKey: s as NSString)
+        return out
     }
 
     static func parse(_ text: String) -> [Block] {

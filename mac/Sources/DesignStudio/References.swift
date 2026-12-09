@@ -75,7 +75,7 @@ extension Prompting {
         The user linked other designs from their Design Studio library to this one. They are the source of truth for the brand and the content: this design is made for them (e.g. a flyer, document or deck about the product they show). Each folder holds the referenced design's latest version, read-only.
         """
         for r in refs {
-            var line = "\n- “\(r.project.name)” (\(r.project.type.title.lowercased())) in \(r.dir.path)"
+            var line = "\n- “\(r.project.name)” (\(r.project.typeTitle.lowercased())) in \(r.dir.path)"
             if let sum = r.project.summary, !sum.isEmpty { line += ": \(sum)" }
             line += "\n  Pages: " + r.pages.joined(separator: ", ")
             if r.files > 0 { line += "; plus \(r.files) other file\(r.files == 1 ? "" : "s") (styles, images, CLAUDE.md)" }
@@ -153,7 +153,7 @@ struct ReferencePickerSheet: View {
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
             HStack(spacing: 5) {
-                TypeIcon(type: p.type, size: 13).foregroundStyle(.secondary)
+                ProjectIcon(project: p, size: 13).foregroundStyle(.secondary)
                 Text(p.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
             }
         }

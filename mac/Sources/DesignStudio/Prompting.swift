@@ -44,7 +44,8 @@ enum Prompting {
 
     /// Added when the design was started from a codebase (Claude can read it with Read/Glob/Grep).
     static func codebasePrompt(source: String, dir: String, firstVersion: Bool) -> String {
-        """
+        if firstVersion && CodebaseImporter.isStaticWeb(dir) { return staticWebPrompt(source: source, dir: dir) }
+        return """
         ## The user's codebase
         This design is based on the codebase \(CodebaseImporter.label(source)), in the folder \(dir). Dependencies, build output, tests and binaries were removed; what remains is the app's own source, styles and assets. Use your Read, Glob and Grep tools (with that folder as the path) to study it before writing anything. It is read-only: the design still goes into your working directory.
         \(firstVersion ? """
@@ -55,6 +56,18 @@ enum Prompting {
         - Output plain self-contained HTML/CSS/vanilla JS (no React/Vue/Svelte, no build step), one .html file per screen, linked so navigation works like the real app.
         """ : "Keep matching the codebase when you change the design: read the relevant source again when the request touches something you haven't looked at yet.")
         Keep your file reading focused: open the files that matter, not the whole tree.
+        """
+    }
+
+    /// A plain HTML/CSS/JS web app: the real files become the design, unchanged, so it looks and works like the app.
+    static func staticWebPrompt(source: String, dir: String) -> String {
+        """
+        ## The user's web app
+        This design is the web app \(CodebaseImporter.label(source)), in the folder \(dir) (read-only; dependencies and build output were removed). Do not redraw it: bring the real app into your working directory so it runs as it does in the repo.
+        - Find the entry pages (index.html and the other .html files the app links to). Copy them, with every local CSS, JS, font, image and icon they reference, into your working directory (Bash cp, keeping the same relative paths). Don't rewrite, minify, convert or "improve" any of it.
+        - Rewrite only what breaks outside the repo: absolute paths like /css/app.css become relative, and a missing local file is a bug to fix. Leave CDN links as they are.
+        - If the user asked for a change, make it in the copied files, with the smallest edit. With no request, the copy itself is the first version.
+        - Open it and check that it renders like the real app: styles load, scripts run, no console errors from missing files.
         """
     }
 
@@ -229,7 +242,7 @@ enum Prompting {
                         base: DesignVersion?, currentPage: String? = nil, slide: (index: Int, title: String?)? = nil,
                         fresh: Bool, changedFiles: [String] = [], interrupted: Bool = false,
                         check: Bool = false) -> [[String: Any]] {
-        var blocks: [[String: Any]] = attachments.map(\.contentBlock)
+        var blocks: [[String: Any]] = attachments.flatMap(\.contentBlocks)
         var text = ""
         if fresh {
             // The last message is this request (already added to the chat), so leave it out.
@@ -265,7 +278,9 @@ enum Prompting {
         if pages.count > 1 {
             text += "<viewing page=\"\(currentPage ?? pages[0].name)\"/>\n\n"
         }
-        if let s = selection {
+        if let s = selection, s.tag == "part" {
+            text += partNote(s) + "\n\n"
+        } else if let s = selection {
             text += "<selected_element selector=\"\(s.selector)\"\(pages.count > 1 ? " page=\"\(currentPage ?? pages[0].name)\"" : "")>\n\(s.html)\n"
             if !s.context.isEmpty {
                 text += "<rendered_styles note=\"computed in the preview at the current device width; change the CSS rules that produce these, not inline styles\">\n\(s.context)\n</rendered_styles>\n"
@@ -288,9 +303,16 @@ enum Prompting {
 
     /// A message sent while Claude works: attachments, the selected element (if any), then the typed text last
     /// (the runner reads the text and the selector back from Claude Code's echo of it).
+    /// A part of the 3D model the user clicked.
+    private static func partNote(_ s: ElementSelection) -> String {
+        "<selected_part name=\"\(s.label)\" note=\"the user picked these parts of the 3D model; the request is about them\">\n\(s.html)\n</selected_part>"
+    }
+
     static func steerContent(_ text: String, attachments: [Attachment], selection: ElementSelection?, page: String?) -> [[String: Any]] {
-        var blocks: [[String: Any]] = attachments.map(\.contentBlock)
-        if let s = selection {
+        var blocks: [[String: Any]] = attachments.flatMap(\.contentBlocks)
+        if let s = selection, s.tag == "part" {
+            blocks.append(["type": "text", "text": partNote(s)])
+        } else if let s = selection {
             var sel = "<selected_element selector=\"\(s.selector)\"\(page.map { " page=\"\($0)\"" } ?? "")>\n\(s.html)\n"
             if !s.context.isEmpty { sel += "<rendered_styles>\n\(s.context)\n</rendered_styles>\n" }
             sel += "</selected_element>"

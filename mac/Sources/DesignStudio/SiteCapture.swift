@@ -33,7 +33,7 @@ final class SiteCapture: NSObject, WKNavigationDelegate {
         config.userContentController.addUserScript(OffscreenShim.script)
         config.applicationNameForUserAgent = "Version/17.0 Safari/605.1.15"
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
-        window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1280, height: 800),
+        window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1280, height: 800),
                           styleMask: .borderless, backing: .buffered, defer: false)
         super.init()
         web.navigationDelegate = self

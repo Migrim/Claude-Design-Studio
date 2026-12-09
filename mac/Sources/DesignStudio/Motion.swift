@@ -16,6 +16,10 @@ enum Motion {
     private static let css = #"""
     html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#0e0e10!important}
     .stage{position:fixed!important;left:50%!important;top:calc((100% - var(--ds-bar,0px)) / 2)!important;width:var(--ds-w,1920px)!important;height:var(--ds-h,1080px)!important;min-height:0!important;max-width:none!important;margin:0!important;box-sizing:border-box!important;overflow:hidden!important;transform:translate(-50%,-50%) scale(var(--ds-scale,1))!important;transform-origin:center center!important}
+    html:has(.stage[data-transparent]){background:repeating-conic-gradient(#8e8e93 0 25%,#a6a6ab 0 50%) 0 0/24px 24px!important}
+    html:has(.stage[data-transparent]) body{background:transparent!important}
+    html[data-ds-out][data-ds-out][data-ds-out=alpha],html[data-ds-out][data-ds-out][data-ds-out=alpha] body,html[data-ds-out=alpha] .stage{background:transparent!important}
+    html[data-ds-out=alpha] [data-background]{visibility:hidden!important}
     """#
 
     private static let js = #"""
@@ -66,7 +70,7 @@ enum Motion {
       const paint = () => {
         if (!root) return;
         if (!drag) ui.s.value = Math.round(t / DUR * 1000);
-        ui.s.style.setProperty('--p', (t / DUR * 100) + '%');
+        ui.s.parentNode.style.setProperty('--p', (t / DUR * 100) + '%');
         ui.a.textContent = fmt(t); ui.t.textContent = fmt(DUR);
         if (ui.ps !== playing) { ui.ps = playing; ui.p.innerHTML = playing ? PAUSE : PLAY; }
         ui.l.classList.toggle('on', loop);
@@ -102,11 +106,14 @@ enum Motion {
           .v{font-weight:600;font-variant-numeric:tabular-nums;min-width:38px}
           .a,.t{font-variant-numeric:tabular-nums;color:rgba(255,255,255,.62);min-width:34px}
           .a{text-align:right}
-          input{-webkit-appearance:none;appearance:none;flex:1;height:18px;margin:0 4px;background:transparent;cursor:pointer;outline:none;--p:0%}
-          input::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,#fff var(--p),rgba(255,255,255,.26) var(--p))}
-          input::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;margin-top:-4px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.45);transition:transform .12s}
-          input:hover::-webkit-slider-thumb,input:active::-webkit-slider-thumb{transform:scale(1.25)}
-        </style><div class="b"><button class="p" title="Play / pause (Space)"></button><span class="a"></span><input class="s" type="range" min="0" max="1000" step="1" value="0"><span class="t"></span><button class="l" title="Loop (L)">${LOOP}</button><button class="v" title="Speed (S)"></button></div>`;
+          .r{position:relative;flex:1;height:18px;margin:0 10px;--p:0%}
+          .r i{position:absolute;top:50%;pointer-events:none}
+          .tr{left:0;right:0;height:4px;margin-top:-2px;border-radius:2px;background:linear-gradient(to right,#fff var(--p),rgba(255,255,255,.26) var(--p))}
+          .kn{left:var(--p);width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.45);transition:transform .12s}
+          .r:hover .kn,.r:active .kn{transform:scale(1.25)}
+          input{position:absolute;left:-6px;top:0;width:calc(100% + 12px);height:100%;margin:0;opacity:0;cursor:pointer}
+          input:focus-visible~.kn{box-shadow:0 0 0 3px #0a84ff}
+        </style><div class="b"><button class="p" title="Play / pause (Space)"></button><span class="a"></span><span class="r"><input class="s" type="range" min="0" max="1000" step="1" value="0" aria-label="Time"><i class="tr"></i><i class="kn"></i></span><span class="t"></span><button class="l" title="Loop (L)">${LOOP}</button><button class="v" title="Speed (S)"></button></div>`;
         document.documentElement.appendChild(host);
         ui = { p: root.querySelector('.p'), s: root.querySelector('.s'), a: root.querySelector('.a'), t: root.querySelector('.t'), l: root.querySelector('.l'), v: root.querySelector('.v') };
         ui.p.onclick = toggle;
@@ -161,6 +168,18 @@ enum Motion {
     })();
     """#
 
+    /// The stage asks for no background (`data-transparent`): the player shows a checkerboard, exports keep the alpha.
+    static func isTransparent(_ html: String) -> Bool {
+        html.range(of: #"<section\b[^>]*\sdata-transparent\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Run in an export renderer: with alpha, the checkerboard and every background go; without, a transparent design
+    /// gets the player's dark backdrop instead of the checkerboard.
+    static func outputJS(transparent: Bool) -> String {
+        transparent ? "(document.documentElement.setAttribute('data-ds-out', 'alpha'), 1)"
+            : "(document.querySelector('.stage[data-transparent]') && document.documentElement.style.setProperty('background', '#0e0e10', 'important'), 1)"
+    }
+
     /// The stage's size (data-width × data-height; 1920×1080 when not given).
     static func stageSize(of html: String) -> CGSize {
         func num(_ attr: String) -> CGFloat? {
@@ -200,6 +219,7 @@ enum Motion {
     - Never drive motion with setTimeout, setInterval, requestAnimationFrame, Date.now, CSS transitions or hover states: they would not follow the player. If you need GSAP (from a CDN), build ONE paused master timeline `const tl = gsap.timeline({ paused: true })` and add `window.motionSeek = (t) => tl.time(t)`; nothing else may run on its own.
     - Craft: stagger related elements by 60–120ms; entrances ease out (cubic-bezier(.2,.7,.2,1)), exits ease in; use overshoot and anticipation sparingly; animate transform and opacity (not width, height, top or left); one focal point at a time; a clear first impression at frame 0 and a clean poster frame at the end.
     - Type for video: headlines 96–220px, supporting text ≥ 44px, at most about 12 words on screen at once. Strong contrast, one dominant idea per beat.
+    - Transparent background (GIF stickers, overlays, lower thirds, animated logos, emotes; whenever the user asks for it): add data-transparent to the stage, give html, body and the stage no background and add no full-frame backdrop. The app then shows a grey checkerboard that stands for "transparent" (never draw one yourself) and exports GIF, animated PNG or ProRes with alpha. GIF pixels are either opaque or clear, so for GIF avoid soft shadows, glows, blurs and fades to nothing. Make the artwork readable on both light and dark surfaces, size the canvas to it (for example 600×600) and loop seamlessly. In a design that does have a background, put it on the stage or on a layer marked data-background, so it can be left out on export.
     - No audio, no interactive UI, no navigation. "This frame" / "at 3 seconds" means that moment on the timeline.
     """
 }

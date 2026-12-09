@@ -108,8 +108,9 @@ private struct QuestionsForm: View {
                 TextField("Something else…", text: Binding(get: { other[i] ?? "" }, set: {
                     other[i] = $0
                     if !q.multiSelect && !$0.isEmpty { picked[i] = [] }
-                }))
-                .textFieldStyle(.roundedBorder).font(.system(size: 12))
+                }), axis: .vertical)
+                .textFieldStyle(.roundedBorder).font(.system(size: 12)).lineLimit(1...4)
+                .shiftReturnNewline()
             }
             if i < questions.count - 1 { Divider() }
         }
@@ -150,6 +151,7 @@ private struct PlanApproval: View {
         .frame(maxHeight: 320)
         TextField("What should change? (optional)", text: $feedback, axis: .vertical)
             .textFieldStyle(.roundedBorder).font(.system(size: 12)).lineLimit(1...4)
+            .shiftReturnNewline()
         HStack {
             Button("Keep planning") {
                 let f = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -239,5 +241,27 @@ struct PlanFirstToggle: View {
         .fixedSize()
         .onHover { hover = $0 }
         .help(model.planFirst ? "Plan mode: on" : "Plan mode: off")
+    }
+}
+
+extension View {
+    /// The box around every field that sends text to Claude.
+    func promptBox(focused: Bool, dropping: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return padding(12)
+            .background(.background, in: shape)
+            .overlay(shape.strokeBorder(dropping ? Color.appAccent : (focused ? Color.appAccent.opacity(0.6) : Color.primary.opacity(0.1)),
+                                        style: StrokeStyle(lineWidth: dropping || focused ? 1.5 : 1, dash: dropping ? [5] : [])))
+            .shadow(color: .black.opacity(0.04), radius: 6, y: 2)
+    }
+
+    /// For the fields that send text to Claude: ⇧↩ starts a new line, ↩ alone keeps doing what it did.
+    func shiftReturnNewline() -> some View {
+        onKeyPress(keys: [.return], phases: [.down, .repeat]) { press in
+            guard press.modifiers.contains(.shift), !press.modifiers.contains(.command),
+                  let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return .ignored }
+            editor.insertNewlineIgnoringFieldEditor(nil)       // at the cursor, replacing any selection; undoable
+            return .handled
+        }
     }
 }

@@ -219,6 +219,7 @@ struct DirectionsCard: View {
                             TextField("Name", text: binding(i, \.name)).textFieldStyle(.plain).font(.system(size: 12.5, weight: .semibold))
                             TextField("What makes this direction different", text: binding(i, \.brief), axis: .vertical)
                                 .textFieldStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1...5)
+                                .shiftReturnNewline()
                         }
                         if plan.directions.count > 2 {
                             Button { model.directionPlan?.directions.remove(at: i) } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }

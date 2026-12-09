@@ -3,58 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shader hero</title>
+<title>Shader</title>
 <!--
-  Shader seed: a full-viewport WebGL fragment shader behind real page content. No libraries, no network.
-  Change: the tokens, the palette uniforms (set from CSS colours), the fragment shader (see references/recipes.md),
-  and the content. Keep: the fallback gradient, reduced-motion handling, DPR cap, pause when hidden/offscreen,
-  context-loss handling, and text readability over the canvas.
+  Shader seed: a full-screen WebGL fragment shader. Nothing else on screen: add text or UI only if the user asked
+  for it. No libraries, no network.
+  Change: the tokens, the palette uniforms (set from CSS colours), the fragment shader (see references/recipes.md).
+  Keep: the fallback gradient, reduced-motion handling, DPR cap, pause when hidden, context-loss handling.
 -->
 <style>
 :root{
-  /* PLACEHOLDER tokens: set them for this brand. The shader reads --c1..--c3 and --bg, so colours stay in CSS. */
+  /* PLACEHOLDER tokens: set them for this piece. The shader reads --c1..--c3 and --bg, so colours stay in CSS. */
   --bg:#0b0d12; --c1:#3b5bdb; --c2:#12b886; --c3:#f06595;
-  --ink:#f4f6fa; --ink-muted:#aab3c2; --accent:#ffffff; --accent-ink:#0b0d12;
-  --font:ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif; --r:10px;
 }
-*{box-sizing:border-box} html,body{margin:0}
-body{background:var(--bg);color:var(--ink);font:16px/1.6 var(--font);-webkit-font-smoothing:antialiased}
-.hero{position:relative;min-height:100svh;display:grid;align-content:center;overflow:hidden;isolation:isolate}
-/* The fallback: what shows without WebGL, while loading, and under reduced motion if the shader is off. */
-.hero::before{content:"";position:absolute;inset:0;z-index:-2;
-  background:radial-gradient(60% 60% at 20% 30%,color-mix(in srgb,var(--c1) 55%,transparent),transparent 70%),
-             radial-gradient(50% 50% at 80% 70%,color-mix(in srgb,var(--c3) 40%,transparent),transparent 70%),var(--bg)}
-#gl{position:absolute;inset:0;width:100%;height:100%;z-index:-1;display:block;opacity:0}
+html,body{margin:0;height:100%;overflow:hidden}
+/* The fallback: what shows without WebGL and while loading. */
+body{background:radial-gradient(60% 60% at 20% 30%,color-mix(in srgb,var(--c1) 55%,transparent),transparent 70%),
+  radial-gradient(50% 50% at 80% 70%,color-mix(in srgb,var(--c3) 40%,transparent),transparent 70%),var(--bg)}
+#gl{display:block;width:100vw;height:100vh;opacity:0}
 #gl.on{opacity:1}
-/* Keeps text readable wherever the shader is bright. */
-.hero::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
-  background:linear-gradient(90deg,color-mix(in srgb,var(--bg) 72%,transparent),transparent 65%)}
-nav{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:28px;padding:22px clamp(20px,5vw,64px)}
-nav b{font-size:17px;letter-spacing:-.01em;margin-right:auto} nav a{color:var(--ink-muted);text-decoration:none;font-size:14px} nav a:hover{color:var(--ink)}
-.copy{padding:0 clamp(20px,5vw,64px);max-width:760px}
-.eyebrow{font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-muted);margin:0 0 20px}
-h1{font-size:clamp(40px,7vw,88px);line-height:1;letter-spacing:-.035em;margin:0 0 24px;font-weight:650}
-.lead{font-size:clamp(17px,1.6vw,20px);color:var(--ink-muted);max-width:52ch;margin:0 0 36px}
-.btn{display:inline-flex;align-items:center;height:48px;padding:0 24px;border-radius:var(--r);background:var(--accent);color:var(--accent-ink);font-weight:600;text-decoration:none}
-.btn:hover{filter:brightness(.92)} .btn.ghost{background:transparent;color:var(--ink);border:1px solid color-mix(in srgb,var(--ink) 30%,transparent);margin-left:10px}
-:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
-.toggle{position:absolute;right:clamp(20px,5vw,64px);bottom:22px;background:color-mix(in srgb,var(--bg) 60%,transparent);color:var(--ink-muted);border:1px solid color-mix(in srgb,var(--ink) 20%,transparent);border-radius:20px;height:32px;padding:0 14px;font:inherit;font-size:13px;cursor:pointer;backdrop-filter:blur(8px)}
-section.more{padding:96px clamp(20px,5vw,64px);max-width:1100px;margin:0 auto}
 </style>
 </head>
 <body>
-<header class="hero">
-  <canvas id="gl" aria-hidden="true"></canvas>
-  <nav><b>Brand</b><a href="#more">Product</a><a href="#more">Pricing</a><a href="#more">Journal</a></nav>
-  <div class="copy">
-    <p class="eyebrow">Eyebrow that says what this is</p>
-    <h1>A headline that says something specific</h1>
-    <p class="lead">One or two sentences that finish the thought. The shader is atmosphere, so the words carry the page.</p>
-    <a class="btn" href="#more">Primary action</a><a class="btn ghost" href="#more">Secondary</a>
-  </div>
-  <button class="toggle" id="motion" aria-pressed="true">Pause motion</button>
-</header>
-<section class="more" id="more"><h2>Next section</h2><p style="color:var(--ink-muted)">The rest of the page goes here. Keep it flat and fast: the shader runs only while the hero is visible.</p></section>
+<canvas id="gl" aria-label="Animated shader"></canvas>
 
 <script>
 /* ---- fragment shader: replace the body of main() (see references/recipes.md). Uniforms are provided. ---- */
@@ -83,13 +53,13 @@ void main(){
   vec3 col = mix(uBg, uC1, smoothstep(0.25, 0.75, f));
   col = mix(col, uC2, smoothstep(0.45, 0.95, length(q)) * 0.65);
   col = mix(col, uC3, smoothstep(0.55, 1.0, r.x) * 0.5);
-  col *= 0.4 + 0.6 * smoothstep(1.2, 0.1, length(p - vec2(0.35, 0.0)));   // soft vignette, brighter right of centre
+  col *= 0.4 + 0.6 * smoothstep(1.2, 0.1, length(p));                      // soft vignette
   col += (hash(gl_FragCoord.xy + uTime) - 0.5) * 0.02;                       // dither: no banding on dark gradients
   gl_FragColor = vec4(col, 1.0);
 }`;
 
 (() => {
-  const canvas = document.getElementById("gl"), hero = canvas.parentElement, btn = document.getElementById("motion");
+  const canvas = document.getElementById("gl"), hero = canvas;
   const gl = canvas.getContext("webgl", {antialias: false, alpha: false, powerPreference: "low-power"});
   if (!gl) return;                                   // the CSS fallback stays
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.error(gl.getShaderInfoLog(s)); return null; } return s; };
@@ -124,17 +94,15 @@ void main(){
     if (playing && visible && !document.hidden) raf = requestAnimationFrame(draw);
   };
   const kick = () => { if (!raf) { last = performance.now(); raf = requestAnimationFrame(draw); } };
-  const setPlaying = p => { playing = p; btn.setAttribute("aria-pressed", p); btn.textContent = p ? "Pause motion" : "Play motion"; kick(); };
+  const setPlaying = p => { playing = p; kick(); };
 
   new ResizeObserver(() => { resize(); kick(); }).observe(hero);
   new IntersectionObserver(e => { visible = e[0].isIntersecting; if (visible) kick(); }).observe(hero);
   document.addEventListener("visibilitychange", kick);
   hero.addEventListener("pointermove", e => { const r = hero.getBoundingClientRect(); tx = (e.clientX - r.left) / r.width; ty = 1 - (e.clientY - r.top) / r.height; kick(); });
-  btn.addEventListener("click", () => setPlaying(!playing));
   reduce.addEventListener("change", () => setPlaying(!reduce.matches));
   canvas.addEventListener("webglcontextlost", e => { e.preventDefault(); canvas.classList.remove("on"); });   // CSS fallback shows again
   canvas.addEventListener("webglcontextrestored", () => location.reload());
-  btn.textContent = playing ? "Pause motion" : "Play motion"; btn.setAttribute("aria-pressed", playing);
   resize(); kick();
 })();
 </script>

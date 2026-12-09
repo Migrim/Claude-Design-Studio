@@ -59,12 +59,24 @@ private let inspectorJS = """
     return lines.join('\\n');
   };
   const hide = () => { if (box) { box.style.display = 'none'; lbl.style.display = 'none'; } };
+  // Hover marks are never drawn around the page itself, and go when the pointer leaves the preview.
+  const whole = (el) => {
+    if (el === document.body || el === document.documentElement) return true;
+    const r = el.getBoundingClientRect();
+    return r.width >= innerWidth * 0.98 && r.height >= innerHeight * 0.98;
+  };
+  window.__ldsWhole = whole;
+  addEventListener('ldsleave', hide);
   // keep: Edit mode, where picking stays on and double-clicking text edits it in place.
   let keep = false;
   window.__lds = (v, k) => { on = v; keep = !!k; document.documentElement.style.cursor = v && !keep ? 'crosshair' : ''; if (!v) hide(); };
   const STY = ['font-family', 'font-size', 'font-weight', 'line-height', 'letter-spacing', 'color', 'background-color', 'text-align',
     'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
-    'border-top-left-radius', 'border-top-width', 'border-top-style', 'border-top-color', 'opacity', 'width', 'height', 'gap', 'display'];
+    'border-top-left-radius', 'border-top-width', 'border-top-style', 'border-top-color', 'box-shadow', 'opacity', 'width', 'height', 'gap', 'display',
+    'font-style', 'text-transform', 'text-decoration-line', 'text-shadow', 'background-image',
+    'position', 'top', 'right', 'bottom', 'left', 'z-index', 'overflow', 'flex-direction', 'flex-wrap', 'justify-content', 'align-items',
+    'grid-template-columns', 'min-width', 'max-width', 'min-height', 'max-height', 'filter', 'backdrop-filter', 'rotate', 'scale',
+    'mix-blend-mode', 'cursor', 'transition'];
   const info = (el) => {
     const cs = getComputedStyle(el), styles = {};
     for (const p of STY) styles[p] = cs.getPropertyValue(p);
@@ -73,8 +85,14 @@ private let inspectorJS = """
     return { selector: sel(el), html: h, tag: el.tagName.toLowerCase(), context: describe(el), styles,
       inner: el.innerHTML.length < 20000 ? el.innerHTML : '', leaf: el.children.length === 0 && el.textContent.trim().length > 0,
       parent: par && par !== document.body && par !== document.documentElement ? sel(par) : '',
-      label: el.tagName.toLowerCase() + (el.classList[0] ? '.' + el.classList[0] : '') };
+      label: el.tagName.toLowerCase() + (el.classList[0] ? '.' + el.classList[0] : ''), similar: similar(el) };
   };
+  // "All .card (3)": the element's classes, or its tag when it has none, that match other elements too.
+  const similar = (el) => {
+    const names = el.classList.length ? [...el.classList].slice(0, 4).map(c => '.' + CSS.escape(c)) : [el.tagName.toLowerCase()];
+    return names.map(s => ({ selector: s, count: document.querySelectorAll(s).length })).filter(s => s.count > 1);
+  };
+  window.__ldsSel = sel;
   const post = (el) => { try { window.webkit.messageHandlers.lds.postMessage(info(el)); } catch (e) {} };
   window.__ldsInfo = info;
   // Our own overlays (comment pins, presenter UI) are never picked.
@@ -84,7 +102,7 @@ private let inspectorJS = """
   const drawSel = () => {
     if (!slayer || !slayer.isConnected) {
       slayer = document.createElement('div');
-      slayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483644';
+      slayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483644;transition:opacity .35s ease';
       document.documentElement.appendChild(slayer);
     }
     slayer.innerHTML = '';
@@ -93,23 +111,38 @@ private let inspectorJS = """
     if (!el) return;
     const r = el.getBoundingClientRect();
     const b = document.createElement('div');
-    b.style.cssText = `position:fixed;left:${r.left - 2}px;top:${r.top - 2}px;width:${r.width + 4}px;height:${r.height + 4}px;border:2px solid #0a84ff;border-radius:4px;box-shadow:0 0 0 4px rgba(10,132,255,.15)`;
+    b.style.cssText = `position:fixed;left:${r.left - 2}px;top:${r.top - 2}px;width:${r.width + 4}px;height:${r.height + 4}px;border:1.5px dashed #0a84ff;border-radius:4px;box-sizing:border-box`;
     slayer.appendChild(b);
+    window.__ldsDrawn?.(el, slayer, keep);
   };
-  window.__ldsSelected = (s) => { selSel = s || null; drawSel(); };
+  window.__ldsRedraw = drawSel;
+  // While something changes, the outline and handles fade away so the change itself can be seen.
+  let faded = 0;
+  const unfade = () => { clearTimeout(faded); if (slayer) slayer.style.opacity = '1'; };
+  window.__ldsFade = () => {
+    if (!slayer || !selSel) return;
+    clearTimeout(faded);
+    slayer.style.opacity = '0';
+    faded = setTimeout(() => { if (window.__ldsDragging) window.__ldsFade(); else unfade(); }, 1200);
+  };
+  window.__ldsSelected = (s) => { if ((s || null) !== selSel) unfade(); selSel = s || null; drawSel(); };
+  addEventListener('mousemove', (e) => { if (faded && !window.__ldsDragging && ours(e)) unfade(); }, true);
   window.__ldsPick = (s) => { let el = null; try { el = document.querySelector(s); } catch (e) {} if (el) post(el); };
   window.__ldsSetInner = (s, html) => { let el = null; try { el = document.querySelector(s); } catch (e) {} if (el) el.innerHTML = html; requestAnimationFrame(drawSel); };
   // Live element edits: the same CSS the page source gets on save, in its <style data-ds-edits> block.
   window.__ldsElemCSS = (css) => {
     let st = document.querySelector('style[data-ds-edits]');
     if (!st) { st = document.createElement('style'); st.setAttribute('data-ds-edits', ''); (document.head || document.documentElement).appendChild(st); }
+    if (st.textContent !== css) window.__ldsFade();
     st.textContent = css;
+    window.__ldsMirror?.();
     requestAnimationFrame(drawSel);
   };
   addEventListener('scroll', () => selSel && drawSel(), true);
   addEventListener('resize', () => selSel && drawSel());
   addEventListener('mousemove', (e) => {
-    if (!on || ours(e)) return; if (!box) mk();
+    if (!on || ours(e) || window.__ldsDragging) return; if (!box) mk();
+    if (window.__ds3dOwns?.(e.target) || whole(e.target)) { box.style.display = 'none'; lbl.style.display = 'none'; return; }
     const r = e.target.getBoundingClientRect();
     Object.assign(box.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
     lbl.style.display = 'block';
@@ -117,7 +150,8 @@ private let inspectorJS = """
     lbl.style.left = r.left + 'px'; lbl.style.top = Math.max(4, r.top - 24) + 'px';
   }, true);
   addEventListener('click', (e) => {
-    if (!on || ours(e)) return;
+    if (window.__ldsDragged) { e.preventDefault(); e.stopPropagation(); return; }   // the end of a handle drag
+    if (!on || ours(e) || window.__ds3dOwns?.(e.target)) return;
     const editing = window.__ldsTextCur && window.__ldsTextCur();
     e.preventDefault(); e.stopPropagation();
     if (editing && editing.contains(e.target)) return;          // clicks inside text being edited place the caret
@@ -236,6 +270,7 @@ private let measureJS = """
   addEventListener('mousemove', (e) => { if (!on) return; mx = e.clientX; my = e.clientY; schedule(); }, true);
   addEventListener('mouseleave', () => { mx = -1; schedule(); });
   document.addEventListener('mouseleave', () => { mx = -1; schedule(); });
+  addEventListener('ldsleave', () => { mx = -1; schedule(); });
   addEventListener('click', (e) => { if (on) { e.preventDefault(); e.stopPropagation(); } }, true);
   addEventListener('scroll', () => on && schedule(), true);
   addEventListener('resize', () => on && schedule());
@@ -314,6 +349,9 @@ struct WebPreview: NSViewRepresentable {
     var domSynced: String? = nil              // html the DOM already shows (after an in-place edit): don't reload for it
     var onTextEdit: ((String, String) -> Bool)? = nil   // (old innerHTML, new innerHTML) → applied?
     var editMode: Bool = false                // Edit panel open: picking stays on, double-click edits text
+    var editState = ""                        // :hover, :focus or :active being previewed
+    var editScope: String? = nil              // all similar elements being edited
+    var onEdit: (([String: Any]) -> Void)? = nil   // handle drags and the layer tree
     var selectedSelector: String? = nil       // element outlined as being edited
     var elementCSS: String? = nil             // live element edits (nil = none pending)
     var commands: [PreviewCommand] = []       // one-off scripts to run in the page, in order
@@ -329,6 +367,13 @@ struct WebPreview: NSViewRepresentable {
     var onMotion: (([String: Any]) -> Void)? = nil  // motion designs: the player's state (time, duration, playing, …)
     var onPageSize: ((CGSize, Int) -> Void)? = nil // documents/flyers: size of the largest .page (CSS px) and how many pages, after each load
     var onlyPage: Int? = nil                  // multi-page documents: show just this page (nil = all of them)
+    var threeView = ThreeView.material        // how real 3D objects are drawn
+    var on3D: ((Bool) -> Void)? = nil         // a real 3D object is (or is no longer) on screen
+    var on3DEvent: (([String: Any]) -> Void)? = nil
+    var threeSpin = true                      // false: 3D objects don't rotate
+    var threeAnimate = true                   // false: their animation pauses
+    var threeStage = false                    // 3D objects get the shared studio backdrop and light
+    var threeScript = ""                      // parts, timeline and picking
     var onPageArrow: ((Int) -> Void)? = nil   // ← / → pressed on the page (-1 / +1)
     var clearBackdrop = false                 // documents/flyers: hide the page's own backdrop so the canvas shows behind the pages
     var onPick: ((ElementSelection) -> Void)?
@@ -341,7 +386,10 @@ struct WebPreview: NSViewRepresentable {
                          context: d["context"] as? String ?? "",
                          styles: d["styles"] as? [String: String] ?? [:], inner: d["inner"] as? String ?? "",
                          leaf: d["leaf"] as? Bool ?? false, parent: d["parent"] as? String ?? "",
-                         label: d["label"] as? String ?? "")
+                         label: d["label"] as? String ?? "",
+                         similar: (d["similar"] as? [[String: Any]] ?? []).compactMap { s in
+                             (s["selector"] as? String).map { SimilarElements(selector: $0, count: (s["count"] as? NSNumber)?.intValue ?? 0) }
+                         })
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -353,6 +401,7 @@ struct WebPreview: NSViewRepresentable {
         if interactive {
             ucc.addUserScript(WKUserScript(source: inspectorJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
             ucc.addUserScript(WKUserScript(source: measureJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+            ucc.addUserScript(WKUserScript(source: editCanvasJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
             ucc.add(context.coordinator, name: "lds")
             ucc.addUserScript(WKUserScript(source: errorCaptureJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
             ucc.add(context.coordinator, name: "ldsErr")
@@ -363,6 +412,8 @@ struct WebPreview: NSViewRepresentable {
             ucc.add(context.coordinator, name: "ldsComment")
             ucc.add(context.coordinator, name: "ldsDeck")
             ucc.add(context.coordinator, name: "ldsMotion")
+            ucc.addUserScript(WKUserScript(source: threeViewJS + ThreeMoves.runtime, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            ucc.add(context.coordinator, name: "lds3d")
         }
         if scaleOnly {   // documents and flyers: no scrollbar on the pages
             let css = "html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important}html{scrollbar-width:none}"
@@ -407,6 +458,9 @@ struct WebPreview: NSViewRepresentable {
         c.fonts = fonts
         c.editMode = editMode
         c.selectedSelector = selectedSelector
+        c.editState = editState
+        c.editScope = editScope
+        c.onEdit = onEdit
         c.elementCSS = elementCSS
         c.commenting = commenting
         c.pins = pins
@@ -414,6 +468,13 @@ struct WebPreview: NSViewRepresentable {
         c.onDeck = onDeck
         c.onMotion = onMotion
         c.onPageSize = onPageSize
+        c.threeView = threeView
+        c.on3D = on3D
+        c.threeSpin = threeSpin
+        c.threeAnimate = threeAnimate
+        c.on3DEvent = on3DEvent
+        c.threeScript = threeScript
+        c.threeStage = threeStage
         c.onlyPage = onlyPage
         (web as? PreviewWebView)?.onArrow = onlyPage == nil ? nil : onPageArrow
         c.applyOnlyPage()
@@ -430,8 +491,13 @@ struct WebPreview: NSViewRepresentable {
             let hadPage = c.lastHTML?.isEmpty == false
             c.lastHTML = html; c.lastToken = reloadToken
             c.resetIssues()
+            // Nothing to keep on screen (first load, or another design): show the placeholder until the page has painted.
+            let otherDesign = scrollKey?.prefix { $0 != "|" } != c.lastScrollKey?.prefix { $0 != "|" }
+            let spinner = !html.isEmpty && (!hadPage || otherDesign)
+            c.expect3D(otherDesign: !hadPage || otherDesign)
+            if spinner { box.showSpinner(scale: scaleOnly ? min(zoom, 1) : 1) }
             c.reload(html.isEmpty ? Self.placeholder : html,
-                     keepScroll: scrollKey != nil && scrollKey == c.lastScrollKey, cover: interactive && hadPage)
+                     keepScroll: scrollKey != nil && scrollKey == c.lastScrollKey, cover: interactive && hadPage && !spinner)
             c.lastScrollKey = scrollKey
         } else {
             c.applyInspect()
@@ -447,6 +513,7 @@ struct WebPreview: NSViewRepresentable {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsComment")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsDeck")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsMotion")
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "lds3d")
     }
 
     static let placeholder = """
@@ -505,6 +572,9 @@ struct WebPreview: NSViewRepresentable {
         var fonts: [String] = []
         var editMode = false
         var selectedSelector: String?
+        var editState = ""
+        var editScope: String?
+        var onEdit: (([String: Any]) -> Void)?
         var elementCSS: String?
         var commenting = false
         var pins: [CommentPin] = []
@@ -512,6 +582,31 @@ struct WebPreview: NSViewRepresentable {
         var onDeck: ((DeckEvent) -> Void)?
         var onMotion: (([String: Any]) -> Void)?
         var onPageSize: ((CGSize, Int) -> Void)?
+        var threeView = ThreeView.material
+        var threeSpin = true
+        var threeAnimate = true
+        var threeStage = false
+        var on3DEvent: (([String: Any]) -> Void)?
+        var threeScript = ""
+        var on3D: ((Bool) -> Void)?
+        private var found3D = false
+        private var check3D = 0
+        func report3D(_ found: Bool) {
+            found3D = found
+            let cb = on3D
+            DispatchQueue.main.async { cb?(found) }
+        }
+        /// A page is (re)loading. Another design starts without the 3D switch; a new version of the same one keeps it
+        /// unless no object shows up again, so the toolbar doesn't flicker.
+        func expect3D(otherDesign: Bool) {
+            check3D += 1
+            found3D = false
+            if otherDesign { report3D(false); return }
+            let check = check3D
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                if let self, self.check3D == check, !self.found3D { self.report3D(false) }
+            }
+        }
         var onlyPage: Int?
         private var shownPage: Int??
         /// Multi-page documents show one page at a time: the others are hidden.
@@ -568,7 +663,8 @@ struct WebPreview: NSViewRepresentable {
 
         func applyInspect() {
             let json = (try? JSONSerialization.data(withJSONObject: marks)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-            web?.evaluateJavaScript("window.__ldsC && window.__ldsC(\(commenting && !loading)); window.__lds && window.__lds(\((inspecting || editMode) && !commenting), \(editMode)); window.__ldsMeasure && window.__ldsMeasure(\(measuring)); window.__ldsMarks && window.__ldsMarks(\(json)); window.__ldsText && window.__ldsText(\(editingText)); window.__ldsSelected && window.__ldsSelected(\(js(selectedSelector ?? "")))")
+            web?.evaluateJavaScript("window.__ldsC && window.__ldsC(\(commenting && !loading)); window.__lds && window.__lds(\((inspecting || editMode) && !commenting), \(editMode)); window.__ldsMeasure && window.__ldsMeasure(\(measuring)); window.__ldsMarks && window.__ldsMarks(\(json)); window.__ldsText && window.__ldsText(\(editingText)); window.__ldsPeerSel = \(js(editScope ?? "")); window.__ldsState && window.__ldsState(\(js(editScope ?? selectedSelector ?? "")), \(js(editMode ? editState : ""))); window.__ldsSelected && window.__ldsSelected(\(js(selectedSelector ?? "")))")
+            web?.evaluateJavaScript("window.__ds3dView && window.__ds3dView('\(threeView.rawValue)'); window.__ds3dSpin && window.__ds3dSpin(\(threeSpin)); window.__ds3dStage && window.__ds3dStage(\(threeStage)); window.__ds3dAnimate && window.__ds3dAnimate(\(threeAnimate)); \(threeScript)")
             applyTweaks(force: false)
             applyElementCSS(force: false)
             applyDeck(force: false)
@@ -599,7 +695,7 @@ struct WebPreview: NSViewRepresentable {
             guard force || script != appliedTweaks else { return }
             appliedTweaks = script
             if tweaks.isEmpty && fonts.isEmpty && !force { return }
-            web?.evaluateJavaScript(script)
+            web?.evaluateJavaScript(force ? script : script + "; window.__ldsFade && window.__ldsFade()")
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -682,6 +778,12 @@ struct WebPreview: NSViewRepresentable {
                 if let d = message.body as? [String: Any] { onMotion?(d) }
                 return
             }
+            if message.name == "lds3d" {
+                guard let d = message.body as? [String: Any] else { report3D(true); return }
+                let cb = on3DEvent
+                DispatchQueue.main.async { cb?(d) }
+                return
+            }
             if message.name == "ldsDeck" {
                 guard let d = message.body as? [String: Any] else { return }
                 if let i = (d["index"] as? NSNumber)?.intValue {
@@ -694,16 +796,19 @@ struct WebPreview: NSViewRepresentable {
                 return
             }
             guard let d = message.body as? [String: Any] else { return }
+            if d["drag"] != nil || d["tree"] != nil { onEdit?(d); return }
             onPick?(WebPreview.selection(from: d))
         }
     }
 }
 
 
-/// Holds the preview's web view, plus a snapshot of the previous page while a reload is in progress.
+/// Holds the preview's web view, plus a cover while a page loads: a snapshot of the previous page on reloads,
+/// or a spinner when there is no previous page to show.
 final class PreviewContainer: NSView {
     let web: WKWebView
-    private var cover: NSImageView?
+    private var cover: NSView?
+    private var coverScale: CGFloat = 1       // the part of the view that is visible (zoomed-out documents), from the top left
     var hasCover: Bool { cover != nil }
 
     init(web: WKWebView) {
@@ -716,24 +821,41 @@ final class PreviewContainer: NSView {
     override func layout() {
         super.layout()
         web.frame = bounds
-        cover?.frame = bounds
+        cover?.frame = coverFrame
+    }
+
+    private var coverFrame: NSRect {
+        let w = bounds.width * coverScale, h = bounds.height * coverScale
+        return NSRect(x: 0, y: isFlipped ? 0 : bounds.height - h, width: w, height: h)
     }
 
     func showCover(_ image: NSImage) {
-        cover?.removeFromSuperview()
-        let v = NSImageView(frame: bounds)
+        let v = NSImageView()
         v.image = image
         v.imageScaling = .scaleAxesIndependently
-        v.autoresizingMask = [.width, .height]
-        addSubview(v)
+        install(v, scale: 1)
+    }
+
+    func showSpinner(scale: CGFloat) {
+        let v = NSHostingView(rootView: PreviewLoading())
+        v.sizingOptions = []                  // takes the preview's size, never asks for its own
+        install(v, scale: scale)
+    }
+
+    private func install(_ v: NSView, scale: CGFloat) {
+        cover?.removeFromSuperview()
+        coverScale = scale
         cover = v
+        v.frame = coverFrame
+        addSubview(v)
     }
 
     func hideCover() {
         guard let c = cover else { return }
         cover = nil
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.14
+            ctx.duration = c is NSImageView ? 0.14 : 0.45     // spinner → page is a gentler cross-fade
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             c.animator().alphaValue = 0
         }, completionHandler: { c.removeFromSuperview() })
     }
@@ -765,7 +887,7 @@ final class DesignSnapshotter: NSObject, WKNavigationDelegate, WKScriptMessageHa
         if liveFrames { ucc.addUserScript(OffscreenShim.script) }
         config.userContentController = ucc
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
-        window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1280, height: 800),
+        window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1280, height: 800),
                           styleMask: .borderless, backing: .buffered, defer: false)
         super.init()
         ucc.add(self, name: "ldsErr")
@@ -926,6 +1048,21 @@ extension WKWebView {
 /// sideways trackpad or wheel scrolling is handed on to the canvas instead of being swallowed here.
 final class PreviewWebView: WKWebView {
     var passesSidewaysScroll = false
+    /// Pages don't reliably hear that the pointer left the view, so the view tells them.
+    private final class Exit: NSResponder {
+        weak var web: WKWebView?
+        override func mouseExited(with event: NSEvent) { web?.evaluateJavaScript("dispatchEvent(new Event('ldsleave'))") }
+    }
+    private let exit = Exit()
+    private var exitArea: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let exitArea { removeTrackingArea(exitArea) }
+        exit.web = self
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: exit)
+        addTrackingArea(area)
+        exitArea = area
+    }
     var onArrow: ((Int) -> Void)?
     override func keyDown(with event: NSEvent) {
         if let onArrow, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {

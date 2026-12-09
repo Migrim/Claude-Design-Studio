@@ -117,8 +117,11 @@ enum Workspace {
         }
     }
 
+    /// Inside the folder, and never into `.claude` (or other tooling): a design must not hand Claude its own settings.
+    /// Compared in lower case, as the disk usually ignores case.
     private static func safePath(_ p: String) -> Bool {
-        !p.isEmpty && !p.hasPrefix("/") && !p.split(separator: "/").contains("..")
+        !p.isEmpty && !p.hasPrefix("/")
+            && !p.split(separator: "/").contains { $0 == ".." || ignoredDirs.contains($0.lowercased()) }
     }
 
     private static func removeEmptyFolders(in dir: URL) {
@@ -171,8 +174,15 @@ enum Workspace {
         var files: [DesignFile] = [], skipped: [String] = [], total = 0
         for path in allFiles(in: dir) where !isPage(path) {
             guard let data = try? Data(contentsOf: dir.appendingPathComponent(path)) else { continue }
-            if data.count > maxFileSize || total + data.count > maxTotalSize { skipped.append(path); continue }
-            total += data.count
+            // 3D models are big by nature: they have their own limit.
+            if ModelImport.isModel(path) {
+                if data.count > ModelImport.maxSize { skipped.append(path); continue }
+            } else if path.hasPrefix(OfflineBundle.dir + "/") {
+                // Downloaded fonts, images and scripts (Offline tab) are always kept, whatever their size.
+            } else {
+                if data.count > maxFileSize || total + data.count > maxTotalSize { skipped.append(path); continue }
+                total += data.count
+            }
             if isText(path, data), let s = String(data: data, encoding: .utf8) { files.append(DesignFile(path: path, text: s)) }
             else { files.append(DesignFile(path: path, data: data)) }
         }
@@ -231,7 +241,7 @@ enum Workspace {
         let key = InlineCache.key(html, files)
         if let hit = InlineCache.get(key) { return hit }
         let out = Inliner(lookup: { byPath[$0]?.bytes }).page(html)
-        InlineCache.set(key, out)
+        if out.utf8.count < 20_000_000 { InlineCache.set(key, out) }   // big 3D models: don't hold many copies
         return out
     }
 
@@ -310,6 +320,7 @@ private struct Inliner {
         "svg": "image/svg+xml", "ico": "image/x-icon", "bmp": "image/bmp",
         "woff": "font/woff", "woff2": "font/woff2", "ttf": "font/ttf", "otf": "font/otf",
         "mp4": "video/mp4", "webm": "video/webm", "mov": "video/quicktime", "mp3": "audio/mpeg", "wav": "audio/wav", "ogg": "audio/ogg",
+        "glb": "model/gltf-binary", "gltf": "model/gltf+json", "obj": "model/obj", "stl": "model/stl", "usdz": "model/vnd.usdz+zip",
     ]
 
     private func dataURL(_ ref: String, from base: String) -> String? {

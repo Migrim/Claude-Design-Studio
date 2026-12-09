@@ -47,16 +47,23 @@ struct WindowFrameAutosave: NSViewRepresentable {
 
 /// A hidden window that hosts a web view for rendering (thumbnails, PDF, deck export).
 /// It lives far off-screen. AppKit normally drags any window back onto a screen when it is ordered
-/// or resized, which showed up as a blank white window over the app, so refuse that here.
+/// or resized, which showed up as a blank white window over the app, so refuse that here. In full screen macOS can
+/// still bring it into view by other routes, so the window is also fully transparent: snapshots and PDFs are taken
+/// from the web view itself and don't need the window to be visible.
 final class OffscreenWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    override var alphaValue: CGFloat { get { super.alphaValue } set { super.alphaValue = 0 } }
     override init(contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
         super.init(contentRect: contentRect, styleMask: style, backing: backing, defer: flag)
         ignoresMouseEvents = true
         hidesOnDeactivate = false
-        collectionBehavior = [.transient, .ignoresCycle, .stationary]
+        collectionBehavior = [.transient, .ignoresCycle, .fullScreenNone]
+        tabbingMode = .disallowed            // "prefer tabs in full screen" must not pull it into the app's window
+        isExcludedFromWindowsMenu = true
+        hasShadow = false
+        alphaValue = 0
     }
 }
 

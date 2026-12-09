@@ -196,18 +196,19 @@ let commentJS = #"""
 
   addEventListener('mousemove', (e) => {
     if (!on) return; ui();
-    if (picked || mine(e)) { hv.style.display = 'none'; root.querySelector('.lb').style.display = 'none'; return; }
-    const t = e.target; if (!t || !t.getBoundingClientRect || t === document.documentElement) return;
+    if (picked || mine(e) || window.__ds3dOwns?.(e.target)) { hv.style.display = 'none'; root.querySelector('.lb').style.display = 'none'; return; }
+    const t = e.target; if (!t || !t.getBoundingClientRect) return;
+    if (window.__ldsWhole?.(t)) { hv.style.display = 'none'; root.querySelector('.lb').style.display = 'none'; return; }
     const r = t.getBoundingClientRect(), lb = root.querySelector('.lb');
     Object.assign(hv.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
     lb.textContent = label(t);
     Object.assign(lb.style, { display: 'block', left: r.left + 'px', top: Math.max(4, r.top - 24) + 'px' });
   }, true);
-  const block = (e) => { if (on && !mine(e)) { e.preventDefault(); e.stopPropagation(); } };
+  const block = (e) => { if (on && !mine(e) && !window.__ds3dOwns?.(e.target)) { e.preventDefault(); e.stopPropagation(); } };
   addEventListener('mousedown', block, true);
   addEventListener('mouseup', block, true);
   addEventListener('click', (e) => {
-    if (!on || mine(e)) return;
+    if (!on || mine(e) || window.__ds3dOwns?.(e.target)) return;
     e.preventDefault(); e.stopPropagation();
     if (pop) { closePop(); return; }   // first click outside an open popover just closes it
     if (picked) { unpick(); post({ cancel: true }); return; }   // same for the native comment box
@@ -215,6 +216,7 @@ let commentJS = #"""
   }, true);
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && pop) { e.preventDefault(); e.stopPropagation(); closePop(); } }, true);
   addEventListener('scroll', redraw, true);
+  addEventListener('ldsleave', () => { if (hv) { hv.style.display = 'none'; root.querySelector('.lb').style.display = 'none'; } });
   addEventListener('resize', redraw);
   addEventListener('ldsdeck', () => { closePop(); drawPins(); });
   addEventListener('load', () => setTimeout(redraw, 300));
@@ -380,7 +382,10 @@ struct CommentsPanel: View {
                 .pickerStyle(.segmented).labelsHidden()
                 .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 2)
             }
-            ScrollViewReader { proxy in
+            if open.isEmpty && !showResolved {
+                empty.frame(maxHeight: .infinity)
+            } else {
+              ScrollViewReader { proxy in
                 ScrollView {
                     if showResolved {
                         VStack(spacing: 0) {
@@ -392,7 +397,6 @@ struct CommentsPanel: View {
                         .padding(.horizontal, 6).padding(.vertical, 8)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 8) {
-                            if open.isEmpty { empty }
                             ForEach(Array(open.enumerated()), id: \.element.id) { i, c in
                                 CommentRow(comment: c, number: i + 1).id(c.id)
                             }
@@ -401,6 +405,7 @@ struct CommentsPanel: View {
                     }
                 }
                 .onChange(of: model.focusedComment) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }
+              }
             }
             if showResolved {
                 VStack(spacing: 0) {
@@ -436,7 +441,7 @@ struct CommentsPanel: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 16).padding(.vertical, 40)
+        .padding(.horizontal, 16)
     }
 
     private func footer(count: Int) -> some View {
@@ -587,6 +592,7 @@ struct CommentRow: View {
                         .font(.system(size: 12.5))
                         .lineLimit(1...6)
                         .focused($focused)
+                        .shiftReturnNewline()
                         .onSubmit(save)
                         .onExitCommand { model.editingComment = nil }
                     HStack {
@@ -663,6 +669,7 @@ struct CommentComposer: View {
                 .font(.system(size: 13))
                 .lineLimit(3...8)
                 .focused($focused)
+                .shiftReturnNewline()
                 .padding(.horizontal, 9).padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: .textBackgroundColor).opacity(0.5)))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Color.commentColor : Color.primary.opacity(0.15)))
@@ -722,7 +729,7 @@ private struct ComposerButton: View {
 struct WorkingBorder: View {
     var cornerRadius: CGFloat
     var body: some View {
-        TimelineView(.animation) { ctx in
+        TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
             let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             ZStack {

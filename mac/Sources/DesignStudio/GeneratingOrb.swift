@@ -131,7 +131,7 @@ struct OrbView: View {
     var body: some View {
         ZStack {
             Circle().fill(Color.appAccent.opacity(0.14))      // a faint disc, so it still reads as a button
-            TimelineView(.animation) { ctx in
+            TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
                 let t = max(0, ctx.date.timeIntervalSince(start))
                 Canvas { g, size in
                     let k = size.width / 26                                       // drawn in 26pt units

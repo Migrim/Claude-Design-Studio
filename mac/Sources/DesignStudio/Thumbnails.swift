@@ -21,6 +21,7 @@ final class ThumbnailStore {
     @ObservationIgnored private var requested: Set<String> = []
     @ObservationIgnored private var running = false
     @ObservationIgnored private lazy var renderer = ThumbnailRenderer()
+    @ObservationIgnored private lazy var live = ThumbnailRenderer(live: true)
 
     nonisolated static var cacheFolder: URL { dir }
 
@@ -33,10 +34,13 @@ final class ThumbnailStore {
 
     /// A stable key for this HTML, viewport size and appearance.
     static func key(_ html: String, size: CGSize, dark: Bool, deck: Bool) -> String {
-        let tag = "\(Int(size.width))x\(Int(size.height))|\(dark ? "dark" : "light")|\(deck ? "deck" : "page")|"
+        let tag = "\(Int(size.width))x\(Int(size.height))|\(dark ? "dark" : "light")|\(deck ? "deck" : isLive(html) ? "gl" : "page")|"
         let d = SHA256.hash(data: Data(tag.utf8) + Data(html.utf8))
         return d.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
+
+    /// 3D and shader pages only draw while frames run.
+    nonisolated static func isLive(_ html: String) -> Bool { html.contains("WebGLRenderer") || html.contains("webgl") }
 
     /// Makes sure an image for `key` exists: from disk if it was rendered before, else queued for rendering.
     func request(_ job: Job) {
@@ -61,7 +65,8 @@ final class ThumbnailStore {
         running = true
         Task {
             while let job = pending.popLast() {
-                let img = job.deck ? await Self.deckThumbnail(job.html) : await renderer.render(job.html, size: job.size, dark: job.dark)
+                let page = job.deck ? nil : Self.isLive(job.html) ? live : renderer
+                let img = if let page { await page.render(job.html, size: job.size, dark: job.dark) } else { await Self.deckThumbnail(job.html) }
                 if let img {
                     images[job.key] = img
                     let file = Self.dir.appendingPathComponent(job.key + ".jpg")
@@ -107,9 +112,17 @@ private final class ThumbnailRenderer: NSObject, WKNavigationDelegate {
     private let window: NSWindow
     private let web: WKWebView
     private var loadDone: (() -> Void)?
+    private let live: Bool
 
-    override init() {
-        web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: WKWebViewConfiguration())
+    /// `live`: for WebGL pages, which need frames in the hidden window and time to load their scene.
+    init(live: Bool = false) {
+        self.live = live
+        let config = WKWebViewConfiguration()
+        if live {
+            config.userContentController.addUserScript(OffscreenShim.script)
+            config.userContentController.addUserScript(WKUserScript(source: ModelExport.hookJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
         window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1280, height: 800),
                           styleMask: .borderless, backing: .buffered, defer: false)
         super.init()
@@ -134,6 +147,14 @@ private final class ThumbnailRenderer: NSObject, WKNavigationDelegate {
         }
         loadDone = nil
         _ = try? await web.callAsyncJavaScript("document.fonts ? await document.fonts.ready : null", contentWorld: .page)
+        if live {
+            // Three.js arrives from the network: wait until a scene has been drawn (plain shaders draw at once).
+            for _ in 0..<24 {
+                let ready = try? await web.callAsyncJavaScript("return window.__ds3d.size > 0 || (!!window.__dsGL && !window.__THREE__)", contentWorld: .page)
+                if ready as? Bool == true { break }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
         try? await Task.sleep(for: .milliseconds(700))   // images, entrance animations
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = true
