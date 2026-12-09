@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// `Design Studio --offlinetest <folder-with-html> <out-folder>`: makes the pages in a folder offline (real downloads),
@@ -28,3 +29,4 @@ enum OfflineBundleTest {
         }
     }
 }
+#endif

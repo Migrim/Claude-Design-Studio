@@ -393,6 +393,17 @@ final class PageRenderer: NSObject, WKNavigationDelegate {
 // MARK: - Helpers
 
 enum Export {
+    /// A new folder for a file that has to outlive the export (it is handed to Blender or the share sheet). Folders
+    /// older than a day are removed at launch (`sweepScratch`) and by Settings → Clear temporary files.
+    static let scratchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("DesignStudioExports")
+    static func scratch(_ kind: String) -> URL { scratchRoot.appendingPathComponent("\(kind)-\(UUID().uuidString)") }
+    static func sweepScratch() {
+        let fm = FileManager.default, limit = Date().addingTimeInterval(-86_400)
+        for f in (try? fm.contentsOfDirectory(at: scratchRoot, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            if let d = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d < limit { try? fm.removeItem(at: f) }
+        }
+    }
+
     /// "Recording frame 3 of 10…" → 0.2 (two of ten are done).
     static func fraction(in progress: String) -> Double? {
         guard let r = progress.range(of: #"\d+ of \d+"#, options: .regularExpression) else { return nil }
@@ -1169,7 +1180,7 @@ extension AppModel {
             let choice = threeChoice
             runExport(reveal: nil) { progress in
                 progress("Building the 3D model…")
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("blender-\(UUID().uuidString)")
+                let dir = Export.scratch("blender")
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 let url = dir.appendingPathComponent(base + ".glb")
                 try await ModelExport.export(html, usdz: false, textures: UserDefaults.standard.object(forKey: "export3DTextures") as? Bool ?? true, choice: choice, to: url)
@@ -1188,7 +1199,7 @@ extension AppModel {
         case .share:
             runExport(reveal: nil) { [self] progress in
                 progress("Preparing…")
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("share-\(UUID().uuidString)")
+                let dir = Export.scratch("share")
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 let file: URL
                 if type == .presentation || type == .document || type == .flyer {
@@ -1617,6 +1628,7 @@ struct ExportPickBanner: View {
 }
 
 // MARK: - Test (`Design Studio --exporttest <folder>`)
+#if DEBUG
 
 @MainActor
 enum ExportTest {
@@ -1979,3 +1991,4 @@ enum ExportTest {
 
 @MainActor @Observable
 private final class SamplePage { var html = "<!doctype html><body>first</body>" }
+#endif

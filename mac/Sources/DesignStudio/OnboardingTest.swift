@@ -1,3 +1,4 @@
+#if DEBUG
 import SwiftUI
 import AppKit
 
@@ -31,3 +32,4 @@ enum OnboardingTest {
         }
     }
 }
+#endif

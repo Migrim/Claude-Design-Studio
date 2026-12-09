@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// `DESIGN_STUDIO_DATA=<folder> Design Studio --storetest`: converts the designs in `<folder>/designs` (copies of real
@@ -70,3 +71,4 @@ enum StoreTest {
         exit(failures == 0 ? 0 : 3)
     }
 }
+#endif

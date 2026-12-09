@@ -1,3 +1,4 @@
+#if DEBUG
 import SwiftUI
 import AppKit
 
@@ -265,3 +266,4 @@ enum SettingsTest {
         try? fm.removeItem(at: dir)
     }
 }
+#endif

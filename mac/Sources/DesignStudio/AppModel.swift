@@ -2291,7 +2291,7 @@ final class AppModel {
             var text = ""
             var failure: String?
             do {
-                for try await ev in ClaudeRunner().run(system: Prompting.tweakControlsSystem, model: "claude-sonnet-5-5", effort: "medium",
+                for try await ev in ClaudeRunner().runBackground(system: Prompting.tweakControlsSystem, model: BackgroundModel.balanced, effort: "medium",
                                                        content: [["type": "text", "text": Prompting.tweakControlsRequest(base, wishes: wishes)]]) {
                     switch ev {
                     case .text(let t): text += t
@@ -2315,7 +2315,7 @@ final class AppModel {
                     return
                 }
                 let label = wishes.map { "Page controls: " + String($0.prefix(60)) } ?? "Page controls added"
-                let no = p.addVersion(DesignVersion(html: r.html, pages: r.pages, files: base.files, prompt: label, model: "claude-sonnet-5-5",
+                let no = p.addVersion(DesignVersion(html: r.html, pages: r.pages, files: base.files, prompt: label, model: BackgroundModel.balanced,
                                                     at: Date().timeIntervalSince1970 * 1000,
                                                     designSystem: base.designSystem, designSystemID: base.designSystemID,
                                                     session: base.session, lane: base.lane))
@@ -2366,7 +2366,7 @@ final class AppModel {
     func refreshLimitsNow() async {
         guard !refreshingLimits else { return }
         refreshingLimits = true
-        let stream = ClaudeRunner().run(system: "Reply with OK.", model: "claude-haiku-5-5", effort: "low",
+        let stream = ClaudeRunner().runBackground(system: "Reply with OK.", model: BackgroundModel.fast, effort: "low",
                                         content: [["type": "text", "text": "ok"]])
         do {
             for try await ev in stream {

@@ -480,8 +480,8 @@ enum Prompting {
         Request:
         \(prompt.prefix(2000))
         """
-        let stream = ClaudeRunner().run(system: "You name design projects. Reply with JSON only.",
-                                        model: "claude-haiku-5-5", effort: "low", content: [["type": "text", "text": ask]])
+        let stream = ClaudeRunner().runBackground(system: "You name design projects. Reply with JSON only.",
+                                        model: BackgroundModel.fast, effort: "low", content: [["type": "text", "text": ask]])
         var raw = ""
         do { for try await ev in stream { if case .text(let t) = ev { raw += t } } } catch { return nil }
         struct DTO: Decodable { var title: String; var description: String }
@@ -520,8 +520,8 @@ enum Prompting {
         Request:
         \(prompt)
         """ + Prefs.designPromptAddendum
-        let stream = ClaudeRunner().run(system: "You are an art director planning distinct design directions. Reply with JSON only.",
-                                        model: "claude-haiku-5-5", effort: "low", content: [["type": "text", "text": ask]])
+        let stream = ClaudeRunner().runBackground(system: "You are an art director planning distinct design directions. Reply with JSON only.",
+                                        model: BackgroundModel.fast, effort: "low", content: [["type": "text", "text": ask]])
         var raw = ""
         do { for try await ev in stream { if case .text(let t) = ev { raw += t } } } catch {}
         struct DTO: Decodable { var name: String; var brief: String }

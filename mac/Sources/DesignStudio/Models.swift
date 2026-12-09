@@ -387,7 +387,14 @@ enum Store {
         p.ensureVersionNumbers()
         writer.async { [p] in
             do { try write(p) }
-            catch { NSLog("Design Studio: couldn't save design %@: %@", p.id, error.localizedDescription) }
+            catch {
+                NSLog("Design Studio: couldn't save design %@: %@", p.id, error.localizedDescription)
+                let name = p.name, why = error.localizedDescription
+                Task { @MainActor in
+                    guard let app = AppModel.shared, app.error == nil else { return }
+                    app.error = "Couldn't save “\(name)”: \(why) Your latest changes may be lost if you quit."
+                }
+            }
             syncChanged()
         }
     }
@@ -439,7 +446,16 @@ enum Store {
         // What goes to the Trash is complete on its own: every version back inside the one file.
         if let p = load(id), let whole = try? JSONEncoder().encode(p) { try? whole.write(to: url(id), options: .atomic) }
         var out: NSURL?
-        try? FileManager.default.trashItem(at: url(id), resultingItemURL: &out)
+        do { try FileManager.default.trashItem(at: url(id), resultingItemURL: &out) }
+        catch {
+            // The Trash refused it (full disk, permissions): remove the file so the design doesn't come back at the
+            // next launch. Undo then rewrites it from memory.
+            NSLog("Design Studio: couldn't move design %@ to the Trash: %@", id, error.localizedDescription)
+            try? FileManager.default.removeItem(at: url(id))
+            if FileManager.default.fileExists(atPath: url(id).path) {
+                AppModel.shared?.error = "Couldn't delete the design: \(error.localizedDescription)"
+            }
+        }
         syncChanged()
         return out as URL?
     }

@@ -52,7 +52,7 @@ struct DesignStudioApp: App {
             .onAppear { if Onboarding.isDue(hasDesigns: !model.projects.isEmpty || !Store.pendingDownloads.isEmpty) {
                 model.showWelcome = true; showSplash = false; uiHidden = false   // the welcome opens with the same animation
             } }
-            .onAppear { RunAlerts.open = { [weak model] pid in model?.select(pid) }; SyncEngine.shared.attach(model); model.applyLaunchPage(); model.describeExistingDesigns(); model.loadOffloadedDesigns(); Store.removeUnusedVersions(of: model.projects); CodebaseImporter.removeOrphans(); Workspace.removeOrphans(); ThumbnailStore.trimDiskCache() }
+            .onAppear { RunAlerts.open = { [weak model] pid in model?.select(pid) }; SyncEngine.shared.attach(model); model.applyLaunchPage(); model.describeExistingDesigns(); model.loadOffloadedDesigns(); Store.removeUnusedVersions(of: model.projects); CodebaseImporter.removeOrphans(); Workspace.removeOrphans(); ThumbnailStore.trimDiskCache(); Export.sweepScratch() }
             .background(WindowFrameAutosave(name: "DesignStudioMainWindow"))
             .claudeSignInSheet(inSettings: false)
         }
@@ -165,6 +165,7 @@ struct DesignStudioApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+#if DEBUG
         if CommandLine.arguments.contains("--selftest") { runSelfTest(); return }
         if CommandLine.arguments.contains("--rendertest") { runRenderTest(); return }
         if CommandLine.arguments.contains("--agenttest") { NSApp.setActivationPolicy(.accessory); runAgentTest(); return }
@@ -191,12 +192,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--decktest") { NSApp.setActivationPolicy(.accessory); runDeckTest(); return }
         if CommandLine.arguments.contains("--hovertest") { NSApp.setActivationPolicy(.accessory); runHoverTest(); return }
         if CommandLine.arguments.contains("--windowtest") { runWindowTest() }
+#endif
         NSApp.setActivationPolicy(.regular)
         applyTheme()
         OneAuthAccount.shared.start()   // refresh the signed-in account now and every 6 hours
         NSApp.activate(ignoringOtherApps: true)
     }
 
+#if DEBUG
     /// `Design Studio --hovertest`: shows a page through the Library's hover preview in a hidden window and checks it
     /// renders at the full 1280 px viewport, becomes ready, and is unloaded when the preview goes away.
     private func runHoverTest() {
@@ -969,6 +972,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
     }
+#endif
     /// Test runs have no real window (only offscreen render windows that come and go), so they must not quit when one closes.
     /// Opens the app's window again if none is on screen (after "Keep Working" in a quit that started by closing it).
     @MainActor static func reopenWindowIfNone() {

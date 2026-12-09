@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 
 /// `Design Studio --sitetest`: checks the capture_site tool against a local fixture page and the address safety rules.
@@ -98,3 +99,4 @@ enum SiteTest {
         }
     }
 }
+#endif

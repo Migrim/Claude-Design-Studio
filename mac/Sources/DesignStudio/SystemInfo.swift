@@ -52,7 +52,7 @@ struct ClaudeStatus: Sendable {
 enum AppStorageUse {
     /// Working folders, handoff folders, the generated skills plugin and cached thumbnails.
     @MainActor static var temporaryFolders: [URL] {
-        [Workspace.root, Handoff.root,
+        [Workspace.root, Handoff.root, Export.scratchRoot, ClaudeRunner.promptFolder,
          FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Design Studio/Plugins"),
          ThumbnailStore.cacheFolder]
     }

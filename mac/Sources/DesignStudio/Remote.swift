@@ -121,7 +121,7 @@ struct RemotePromptsToggle: View {
             if on { confirm = true } else { remote.enabled = false }
         })) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Remote prompts")
+                Text("Remote prompts (Claude runs on this Mac)")
                 Text("Ask for changes on one-auth.net while this app is open.")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
                 if remote.enabled, let p = remote.problem {
@@ -132,7 +132,7 @@ struct RemotePromptsToggle: View {
         .confirmationDialog("Allow remote prompts?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Allow") { remote.enabled = true }
         } message: {
-            Text("Anyone signed in to your One-Auth account can then have Claude change your designs, using your Claude plan.")
+            Text("Anyone signed in to your One-Auth account can then have Claude change your designs on this Mac, using your Claude plan. It can only read and edit the design\u{2019}s own files. Works only while designs sync unencrypted.")
         }
     }
 }

@@ -839,6 +839,7 @@ struct RecoveryKeySheet: View {
     }
 }
 
+#if DEBUG
 // MARK: - Test hook
 
 /// `Design Studio --synctest [keygen]`: one sync pass against the server in ONEAUTH_BASE_URL, with the token, key and data
@@ -860,6 +861,7 @@ enum SyncTest {
         }
     }
 }
+#endif
 
 /// The plan as a clear capsule: Plus is filled in the accent colour, Free is outlined.
 struct PlanBadge: View {

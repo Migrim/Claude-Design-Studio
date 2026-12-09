@@ -242,6 +242,9 @@ final class ClaudeRunner: @unchecked Sendable {
         }
     }
 
+    /// Where system prompts are written for the length of a run.
+    static let promptFolder = FileManager.default.temporaryDirectory.appendingPathComponent("DesignStudioPrompts")
+
     /// - tools: Claude Code tools to give and allow (e.g. ["Read","Glob","Grep","WebFetch"]); empty = none.
     /// - dirs: extra folders Claude may read.
     /// - workspace: the design's working folder. When set it is the working directory and Claude gets Write/Edit,
@@ -270,8 +273,15 @@ final class ClaudeRunner: @unchecked Sendable {
             var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
                         "--include-partial-messages", "--verbose", "--replay-user-messages",
                         "--tools", all.joined(separator: ","), "--strict-mcp-config",
-                        options.appendSystem ? "--append-system-prompt" : "--system-prompt", system,
                         "--model", model, "--effort", effort]
+            // The system prompt goes in a file: on the command line it would show in `ps` and count against the size limit.
+            let promptFile = Self.promptFolder.appendingPathComponent(UUID().uuidString + ".txt")
+            if (try? FileManager.default.createDirectory(at: Self.promptFolder, withIntermediateDirectories: true)) != nil,
+               (try? system.write(to: promptFile, atomically: true, encoding: .utf8)) != nil {
+                args += [options.appendSystem ? "--append-system-prompt-file" : "--system-prompt-file", promptFile.path]
+            } else {
+                args += [options.appendSystem ? "--append-system-prompt" : "--system-prompt", system]
+            }
             if let mcp { args += ["--mcp-config", mcp.config] }
             // Only the design's own settings (its CLAUDE.md): the user's personal Claude Code setup (hooks, plugins,
             // permissions) stays out of design runs.
@@ -339,6 +349,7 @@ final class ClaudeRunner: @unchecked Sendable {
                 try p.run()
                 self.process = p
             } catch {
+                try? FileManager.default.removeItem(at: promptFile)
                 continuation.finish(throwing: ClaudeError(message: "Couldn't start claude: \(error.localizedDescription)"))
                 return
             }
@@ -362,6 +373,7 @@ final class ClaudeRunner: @unchecked Sendable {
                     for obj in state.feed(chunk) { Self.handle(obj, state: state, continuation: continuation) }
                 }
                 p.waitUntilExit()
+                try? FileManager.default.removeItem(at: promptFile)
                 errDone.wait()
                 self.turnEnded(echoed: .max, failed: true)   // make sure stdin is closed
                 let proc = p
@@ -944,5 +956,34 @@ enum PartialJSON {
             }
         }
         return complete ? nil : out
+    }
+}
+
+/// Models for the app's small background jobs (naming, plan limits, page controls). If one of them can't be used
+/// (retired, not on the plan), the job runs once more on the model the user picked.
+enum BackgroundModel {
+    static let fast = "claude-haiku-5-5"
+    static let balanced = "claude-sonnet-5-5"
+}
+
+extension ClaudeRunner {
+    func runBackground(system: String, model preferred: String, effort: String, content: [[String: Any]]) -> AsyncThrowingStream<GenEvent, Error> {
+        AsyncThrowingStream { c in
+            let task = Task {
+                var started = false
+                do {
+                    for try await ev in ClaudeRunner().run(system: system, model: preferred, effort: effort, content: content) { started = true; c.yield(ev) }
+                    c.finish()
+                } catch {
+                    let own = await MainActor.run { AppModel.shared?.model }
+                    guard !started, !(error is CancellationError), let own, own != preferred else { c.finish(throwing: error); return }
+                    do {
+                        for try await ev in ClaudeRunner().run(system: system, model: own, effort: effort, content: content) { c.yield(ev) }
+                        c.finish()
+                    } catch { c.finish(throwing: error) }
+                }
+            }
+            c.onTermination = { _ in task.cancel() }
+        }
     }
 }
