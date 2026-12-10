@@ -532,7 +532,7 @@ struct AccountPopover: View {
         .frame(width: 270)
     }
 
-    /// Plan, last sync and storage in three tight lines.
+    /// Plan and last sync (storage is shown in the sync popover).
     private var syncCard: some View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
@@ -546,13 +546,6 @@ struct AccountPopover: View {
                         .font(.system(size: 11.5)).foregroundStyle(Color.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if let u = sync.usage {
-                    Text("\(SyncSettingsSection.size(u.used)) of \(SyncSettingsSection.size(u.limit))")
-                        .font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1).minimumScaleFactor(0.8)
-                }
-            }
-            if let u = sync.usage {
-                ProgressView(value: Double(min(u.used, u.limit)), total: Double(max(u.limit, 1)))
             }
             if let m = sync.problemMessage {
                 Text(m).font(.system(size: 11)).foregroundStyle(Color.orange)

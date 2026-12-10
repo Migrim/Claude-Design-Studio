@@ -145,6 +145,31 @@ struct SidebarView: View {
     @State private var newFolderTitle = ""
     @State private var newFolderFor: String?        // a design to put into the project being created
     @State private var dropTarget: String?          // project (or "none") a design is being dragged over
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// Designs (active and archived) whose name, or whose project's name, contains the search text.
+    private func matches(_ p: Project) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.name.localizedCaseInsensitiveContains(q) { return true }
+        return model.folders.contains { $0.id == p.folderID && $0.name.localizedCaseInsensitiveContains(q) }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").font(.system(size: 11.5)).foregroundStyle(.tertiary)
+            TextField("Search designs", text: $query)
+                .textFieldStyle(.plain).font(.system(size: 12.5)).focused($searchFocused)
+                .onExitCommand { query = ""; searchFocused = false }
+            if searching {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
+                    .buttonStyle(.plain).help("Clear search")
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
+        .padding(.horizontal, 10).padding(.bottom, 6)
+    }
 
     private func isOpen(_ f: DesignFolder) -> Binding<Bool> {
         Binding(get: { !collapsedFolders.split(separator: ",").contains(Substring(f.id)) },
@@ -188,6 +213,7 @@ struct SidebarView: View {
     /// The list ends where the footer begins, so nothing scrolls underneath it and both sit on the same sidebar background.
     var body: some View {
         VStack(spacing: 0) {
+            searchField
             sidebarList
                 .mask {   // rows fade out at the bottom instead of being cut off hard
                     VStack(spacing: 0) {
@@ -206,12 +232,16 @@ struct SidebarView: View {
             set: { model.select($0) }
         )
         List(selection: selection) {
-            if !model.folders.isEmpty {
+            if searching {
+                let live = model.activeProjects.filter(matches), old = model.archivedProjects.filter(matches)
+                if !live.isEmpty { Section("Designs") { ForEach(live) { p in row(p) } } }
+                if !old.isEmpty { Section("Archive") { ForEach(old) { p in row(p) } } }
+            } else if !model.folders.isEmpty {
                 Section("Projects") {
                     ForEach(model.folders) { f in folderRows(f) }
                 }
             }
-            Section {
+            if !searching { Section {
                 ForEach(model.ungroupedProjects) { p in
                     row(p).modifier(DropZoneRow(zone: "none", target: $dropTarget, drop: { drop($0, onto: nil) }))
                 }
@@ -222,8 +252,8 @@ struct SidebarView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .modifier(DropZoneRow(zone: "none", target: $dropTarget, drop: { drop($0, onto: nil) }))
                     .contextMenu { Button("New Project…") { promptNewFolder() } }
-            }
-            if !model.archivedProjects.isEmpty {
+            } }
+            if !searching, !model.archivedProjects.isEmpty {
                 Section(isExpanded: $archiveExpanded) {
                     ForEach(model.archivedProjects) { p in row(p) }
                 } header: {
@@ -234,7 +264,9 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .contextMenu { Button("New Project…") { promptNewFolder() } }   // right-click on empty space
         .overlay {
-            if model.activeProjects.isEmpty && model.folders.isEmpty && !archiveExpanded {
+            if searching && !model.projects.contains(where: matches) {
+                Text("No matches").font(.callout).foregroundStyle(.tertiary)
+            } else if !searching && model.activeProjects.isEmpty && model.folders.isEmpty && !archiveExpanded {
                 Text(model.projects.isEmpty ? "No designs yet" : "All designs are archived").font(.callout).foregroundStyle(.tertiary)
             }
         }

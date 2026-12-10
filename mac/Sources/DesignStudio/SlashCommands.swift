@@ -129,7 +129,14 @@ extension AppModel {
             guard !busy else { return wait(cmd) }
             if arg.isEmpty { exportMenuOpen = true }
             else if let f = ExportFormat.parse(arg) {
-                if f.isAvailable(for: p.type) { export(f) }
+                if f.isAvailable(for: p.type) {
+                    export(f)
+                    switch arg.lowercased() {   // the animation sheet opens on the format that was typed
+                    case "apng": videoOptionsFormat = .apng
+                    case "mov", "prores": videoOptionsFormat = .prores
+                    default: break
+                    }
+                }
                 else { error = "\(f.title) isn't available for this kind of design." }
             } else { error = "Unknown format “\(arg)”. Use " + ExportFormat.slashChoices.replacingOccurrences(of: "|", with: ", ") + "." }
         case .help:

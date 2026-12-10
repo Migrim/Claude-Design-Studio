@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum GenEvent {
     case text(String)
@@ -140,7 +141,8 @@ final class ClaudeRunner: @unchecked Sendable {
         let candidates = [custom, "\(home)/.local/bin/claude", "\(home)/.claude/local/claude",
                           "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
         if let hit = candidates.first(where: { !$0.isEmpty && isRunnable($0) }) { return hit }
-        // Last resort: ask a login shell.
+        // Last resort: ask a login shell (slow, so remembered while the file is still there).
+        if let c = shellHit.withLock({ $0 }), isRunnable(c) { return c }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         p.arguments = ["-lc", "command -v claude"]
@@ -148,8 +150,10 @@ final class ClaudeRunner: @unchecked Sendable {
         try? p.run(); p.waitUntilExit()
         let path = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !path.isEmpty { shellHit.withLock { $0 = path } }
         return path.isEmpty ? nil : path
     }
+    private static let shellHit = OSAllocatedUnfairLock<String?>(initialState: nil)
 
     // stdin stays open while a run works, so the user can send more messages into it (steering) or stop it
     // cleanly. It closes once a turn ends with every sent message picked up.

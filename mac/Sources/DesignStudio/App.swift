@@ -165,6 +165,8 @@ struct DesignStudioApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Export.warmUp()
+        Task.detached(priority: .utility) { _ = UserProfile.picture; _ = ClaudeRunner.findBinary() }
 #if DEBUG
         if CommandLine.arguments.contains("--selftest") { runSelfTest(); return }
         if CommandLine.arguments.contains("--rendertest") { runRenderTest(); return }

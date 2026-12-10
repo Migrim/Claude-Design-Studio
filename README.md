@@ -2,7 +2,24 @@
 
 A native macOS app for making designs with Claude. You describe what you want, Claude builds it as HTML, and you see the result live in the app.
 
-It can make prototypes, presentations, wireframes, documents, flyers and motion pieces. Results export to PDF, a zipped HTML project, or PowerPoint.
+It can make prototypes, presentations, wireframes, documents, flyers, motion pieces, shader backgrounds and 3D scenes.
+
+Features:
+
+- Edit mode, inline comments and tweak sliders for refining a design without a prompt
+- Design systems built from a codebase, a website or your own files, with a component library
+- Site capture: colours, type and assets from a live page
+- Slash commands in the chat (`/export`, `/model`, `/compact`, `/polish`, `/help` and more)
+- Optional encrypted cloud sync between Macs (needs One-Auth, see below)
+
+Export formats:
+
+- PDF, zipped HTML project, standalone HTML, and an offline site with fonts and images included
+- PowerPoint, editable or as slide images
+- PNG, JPG and WEBP, for a whole design or a single element
+- MP4, GIF, animated PNG and ProRes video
+- 3D: GLB, USDZ, Blender, transparent cutouts and turntable video
+- Handoff to Claude Code
 
 It runs on top of the [Claude Code](https://docs.claude.com/en/docs/claude-code) CLI
 
@@ -26,6 +43,7 @@ A Windows client is planned. It doesn't exist yet.
 
 - macOS 15 or later
 - Claude Code installed and signed in
+- Optional: `brew install webp` for WEBP export; Blender for the Blender export
 
 ## Build from source
 

@@ -182,7 +182,11 @@ enum PictureFormat: String, CaseIterable, Identifiable {
 
 extension Export {
     /// The `cwebp` encoder (Homebrew's `webp`): macOS can't write WebP itself.
-    static func cwebp() -> String? {
+    static func cwebp() -> String? { cwebpPath }
+    /// Looked up once (the login-shell fallback is slow); `warmUp()` does it in the background at launch.
+    private static let cwebpPath: String? = findCwebp()
+    static func warmUp() { Task.detached(priority: .utility) { _ = cwebpPath } }
+    private static func findCwebp() -> String? {
         for p in ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp", "/usr/bin/cwebp"] where FileManager.default.isExecutableFile(atPath: p) { return p }
         let sh = Process(); sh.executableURL = URL(fileURLWithPath: "/bin/zsh"); sh.arguments = ["-lc", "command -v cwebp"]
         let pipe = Pipe(); sh.standardOutput = pipe; sh.standardError = Pipe()
@@ -379,8 +383,9 @@ final class PageRenderer: NSObject, WKNavigationDelegate {
     func png(_ rect: CGRect, scale: CGFloat) async -> Data? {
         let s = min(scale, Self.maxPixels / max(rect.width, rect.height, 1))
         let w = max(1, Int((rect.width * s).rounded())), h = max(1, Int((rect.height * s).rounded()))
-        guard let img = await snapshot(rect, pixelWidth: w) else { return nil }
-        return Export.pngData(img, width: w, height: h)
+        guard let img = await snapshot(rect, pixelWidth: w), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        nonisolated(unsafe) let image = cg
+        return await Task.detached(priority: .userInitiated) { Export.pngData(cg: image, width: w, height: h) }.value
     }
 
     func pdf(_ rect: CGRect) async -> Data? {
@@ -437,6 +442,19 @@ enum Export {
     static func slug(_ s: String) -> String {
         let t = s.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? "design" : t
+    }
+
+    /// Same as `pngData(_:width:height:)`, from a CGImage; safe to call off the main thread.
+    nonisolated static func pngData(cg: CGImage, width: Int, height: Int) -> Data? {
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let out = ctx.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, out, nil)
+        return CGImageDestinationFinalize(dest) ? data as Data : nil
     }
 
     /// An image redrawn into a bitmap of exactly width × height pixels, as PNG.
@@ -799,7 +817,10 @@ enum MotionVideo {
         }
 
         func append(_ image: NSImage, index: Int, width: Int, height: Int) async throws {
-            guard let pb = MotionVideo.pixelBuffer(image, width, height) else { throw ClaudeError(message: "Couldn't capture a video frame.") }
+            guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw ClaudeError(message: "Couldn't capture a video frame.") }
+            nonisolated(unsafe) let src = cg
+            nonisolated(unsafe) let made = await Task.detached(priority: .userInitiated) { MotionVideo.pixelBuffer(src, width, height) }.value
+            guard let pb = made else { throw ClaudeError(message: "Couldn't capture a video frame.") }
             var waited = 0
             while !input.isReadyForMoreMediaData {
                 if writer.status == .failed { break }
@@ -842,7 +863,10 @@ enum MotionVideo {
 
         func append(_ image: NSImage, index: Int, width: Int, height: Int) async throws {
             // The destination keeps every frame until the end: hand it compressed ones, so memory stays small.
-            guard let data = Export.pngData(image, width: width, height: height),
+            guard let src = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw ClaudeError(message: "Couldn't capture a frame.") }
+            nonisolated(unsafe) let cgSrc = src
+            let data = await Task.detached(priority: .userInitiated) { Export.pngData(cg: cgSrc, width: width, height: height) }.value
+            guard let data,
                   let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let cg = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
             else { throw ClaudeError(message: "Couldn't capture a frame.") }
@@ -858,15 +882,14 @@ enum MotionVideo {
         func cancel() {}
     }
 
-    fileprivate static func pixelBuffer(_ image: NSImage, _ w: Int, _ h: Int) -> CVPixelBuffer? {
+    fileprivate nonisolated static func pixelBuffer(_ cg: CGImage, _ w: Int, _ h: Int) -> CVPixelBuffer? {
         var pb: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA,
                             [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary, &pb)
         guard let pb else { return nil }
         CVPixelBufferLockBaseAddress(pb, [])
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
-        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: w, height: h, bitsPerComponent: 8,
+        guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: w, height: h, bitsPerComponent: 8,
                                   bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { return nil }
@@ -1060,13 +1083,13 @@ extension AppModel {
                 guard let url = askURL(base + " slides", nil, message: "Exports a folder with one 1920×1080 \(pf.label) per slide.") else { return }
                 runExport(reveal: url) { progress in
                     try await DeckRenderer.export(html, format: .png, title: name, to: url) { d, n in progress(d < n ? "Rendering slide \(d + 1) of \(n)…" : "Saving…") }
-                    try Export.convertInPlace(url, to: pf)
+                    try await Task.detached { try Export.convertInPlace(url, to: pf) }.value
                 }
             } else if (type == .document || type == .flyer) && printPageCount > 1 {
                 guard let url = askURL(base + " pages", nil, message: "Exports a folder with one \(pf.label) per page.") else { return }
                 runExport(reveal: url) { progress in
                     try await PageExport.pagePNGs(html, scale: scale, to: url) { d, n in progress("Rendering page \(d + 1) of \(n)…") }
-                    try Export.convertInPlace(url, to: pf)
+                    try await Task.detached { try Export.convertInPlace(url, to: pf) }.value
                 }
             } else {
                 guard let url = askURL(base + "." + pf.ext, pf.utType) else { return }
@@ -1084,7 +1107,7 @@ extension AppModel {
                     } else {
                         try await PageExport.pagePNG(html, type: type, width: width, seconds: seconds, scale: scale, to: url)
                     }
-                    try Export.convertInPlace(url, to: pf)
+                    try await Task.detached { try Export.convertInPlace(url, to: pf) }.value
                 }
             }
 
@@ -1252,7 +1275,7 @@ extension AppModel {
         runExport(reveal: url) { progress in
             progress("Rendering…")
             try await PageExport.elementPNG(html, selector: sel.selector, type: type, width: width, seconds: seconds, scale: scale, to: url)
-            try Export.convertInPlace(url, to: pf)
+            try await Task.detached { try Export.convertInPlace(url, to: pf) }.value
         }
     }
 
