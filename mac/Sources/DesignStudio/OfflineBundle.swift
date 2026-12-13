@@ -750,7 +750,7 @@ struct OfflineSection: View {
                         }
                         Spacer(minLength: 0)
                         Button { fetch(only: [o.url], pages: pages, files: files) } label: { Image(systemName: "arrow.down.circle") }
-                            .buttonStyle(.borderless).help("Download").disabled(working)
+                            .buttonStyle(.borderless).help("Download").accessibilityLabel("Download").disabled(working)
                     }
                     .padding(.horizontal, 4)
                     .contextMenu { Button("Copy Address") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(o.url, forType: .string) } }
@@ -759,7 +759,7 @@ struct OfflineSection: View {
                 HStack(spacing: 4) {
                     FileRow(name: Self.title(k), icon: OfflineBundle.icon(k), tint: .orange, detail: "\(group.count) online")
                     Button { fetch(only: Set(group.map(\.url)), pages: pages, files: files, label: Self.title(k).lowercased()) } label: { Image(systemName: "arrow.down.circle") }
-                        .buttonStyle(.borderless).help("Download all \(Self.title(k).lowercased())").disabled(working)
+                        .buttonStyle(.borderless).help("Download all \(Self.title(k).lowercased())").accessibilityLabel("Download all \(Self.title(k).lowercased())").disabled(working)
                 }
             }
         }
@@ -791,7 +791,7 @@ struct OfflineSection: View {
                     FileRow(name: Self.title(k), icon: OfflineBundle.icon(k), tint: .green,
                             detail: "\(group.count) offline · \(FilesView.size(group.map(\.bytes).reduce(0, +)))")
                     Button { model.offlinePutOnline(group, label: Self.title(k).lowercased()) } label: { Image(systemName: "icloud.and.arrow.up") }
-                        .buttonStyle(.borderless).help("Put all \(Self.title(k).lowercased()) back online").disabled(working)
+                        .buttonStyle(.borderless).help("Put all \(Self.title(k).lowercased()) back online").accessibilityLabel("Put all \(Self.title(k).lowercased()) back online").disabled(working)
                 }
             }
         }

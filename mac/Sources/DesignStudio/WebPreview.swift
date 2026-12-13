@@ -326,10 +326,68 @@ let previewWebGLJS = """
     const ctx = get.call(this, type, ...rest);
     if (!capped && ctx && /webgl|webgpu/.test(type)) {
       capped = true;
-      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => cap });
+      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => window.__dsLite ? 1 : cap });
     }
     return ctx;
   };
+})();
+"""
+
+/// Watches how smoothly a design runs in the preview: after it has loaded, counts frames for a few seconds and reports the
+/// rate. "Lighter preview" (preview only, never the design) caps the frame rate, drops the pixel ratio and turns off the
+/// costly backdrop blur.
+let perfJS = """
+(() => {
+  const post = (d) => window.webkit?.messageHandlers?.ldsPerf?.postMessage(d);
+  const now = performance.now.bind(performance), native = window.requestAnimationFrame.bind(window), cancelNative = window.cancelAnimationFrame.bind(window);
+  let lite = false, lastT = -1, seq = 0, style = null;
+  // Slow designs open already lightened: the app sets window.__dsPerfBoot in the page's head before anything runs.
+  Object.defineProperty(window, '__dsLite', { configurable: true, get: () => lite || !!window.__dsPerfBoot });
+  const baseRatio = (() => { const d = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio'); return d && d.get ? d.get.bind(window) : () => d ? d.value : 1; })();
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => window.__dsLite ? 1 : baseRatio() });
+  const live = new Map();
+  window.requestAnimationFrame = (cb) => {
+    const id = ++seq;
+    const go = () => live.set(id, native((t) => {
+      // Lighter: callbacks of a frame come at most every 33 ms; a frame that is too early waits for the next.
+      if (window.__dsLite && t !== lastT && t - lastT < 30) { go(); return; }
+      live.delete(id); lastT = t; cb(t);
+    }));
+    go();
+    return id;
+  };
+  window.cancelAnimationFrame = (id) => { const r = live.get(id); if (r !== undefined) { cancelNative(r); live.delete(id); } else cancelNative(id); };
+  window.__dsPerfLite = (on) => {
+    if (on === lite) return;
+    lite = on;
+    if (on) {
+      style = document.createElement('style');
+      style.textContent = '*,*::before,*::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}';
+      (document.head || document.documentElement).appendChild(style);
+    } else { style?.remove(); style = null; }
+    window.dispatchEvent(new Event('resize'));
+  };
+
+  let longMs = 0;
+  try { new PerformanceObserver((l) => l.getEntries().forEach((e) => longMs += e.duration)).observe({ entryTypes: ['longtask'] }); } catch (e) {}
+  let frames = 0, from = 0, sent = false;
+  const sample = () => {
+    if (sent) return;
+    const t = now();
+    if (document.visibilityState !== 'visible') { from = 0; frames = 0; longMs = 0; native(sample); return; }
+    if (!from) { from = t; frames = 0; longMs = 0; }
+    frames++;
+    // Short: a design that barely runs is known after a second, the rest after two.
+    const span = t - from, rate = frames / (span / 1000);
+    if (span >= 2000 || (span >= 1000 && rate < 6)) {
+      sent = true;
+      post({ fps: +rate.toFixed(1), longMs: Math.round(longMs) });
+      return;
+    }
+    native(sample);
+  };
+  // After the page has settled: the first moments of any page are busy.
+  addEventListener('load', () => setTimeout(() => native(sample), 700));
 })();
 """
 
@@ -374,6 +432,8 @@ struct WebPreview: NSViewRepresentable {
     var threeAnimate = true                   // false: their animation pauses
     var threeStage = false                    // 3D objects get the shared studio backdrop and light
     var threeScript = ""                      // parts, timeline and picking
+    var perfLite = false                      // lighter preview: capped frame rate and pixel ratio, no backdrop blur
+    var onPerf: (([String: Any]) -> Void)? = nil   // frame rate measured after the page loaded
     var onPageArrow: ((Int) -> Void)? = nil   // ← / → pressed on the page (-1 / +1)
     var clearBackdrop = false                 // documents/flyers: hide the page's own backdrop so the canvas shows behind the pages
     var onPick: ((ElementSelection) -> Void)?
@@ -412,6 +472,8 @@ struct WebPreview: NSViewRepresentable {
             ucc.add(context.coordinator, name: "ldsComment")
             ucc.add(context.coordinator, name: "ldsDeck")
             ucc.add(context.coordinator, name: "ldsMotion")
+            ucc.addUserScript(WKUserScript(source: perfJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            ucc.add(context.coordinator, name: "ldsPerf")
             ucc.addUserScript(WKUserScript(source: threeViewJS + ThreeMoves.runtime, injectionTime: .atDocumentStart, forMainFrameOnly: true))
             ucc.add(context.coordinator, name: "lds3d")
         }
@@ -428,6 +490,7 @@ struct WebPreview: NSViewRepresentable {
         context.coordinator.web = web
         let box = PreviewContainer(web: web)
         context.coordinator.container = box
+        context.coordinator.startWatchdog()
         return box
     }
 
@@ -474,6 +537,8 @@ struct WebPreview: NSViewRepresentable {
         c.threeAnimate = threeAnimate
         c.on3DEvent = on3DEvent
         c.threeScript = threeScript
+        c.perfLite = perfLite
+        c.onPerf = onPerf
         c.threeStage = threeStage
         c.onlyPage = onlyPage
         (web as? PreviewWebView)?.onArrow = onlyPage == nil ? nil : onPageArrow
@@ -514,6 +579,7 @@ struct WebPreview: NSViewRepresentable {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsDeck")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsMotion")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "lds3d")
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsPerf")
     }
 
     static let placeholder = """
@@ -528,6 +594,49 @@ struct WebPreview: NSViewRepresentable {
         private var restoreScroll: CGPoint?
         private var loadGeneration = 0
 
+        // The web process can hang for good (a WebGL call waiting on a lost GPU connection, say), which leaves every
+        // preview blank. A cheap ping tells; when it goes unanswered the process is ended and the page loads again.
+        private var pingTimer: Timer?
+        private var pingSince: Date?
+        func startWatchdog() {
+            guard pingTimer == nil else { return }
+            pingTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.ping() }
+            }
+        }
+        private func ping() {
+            guard let web, web.window != nil, NSApp.isActive else { pingSince = nil; return }
+            if let since = pingSince {
+                if Date().timeIntervalSince(since) > 12 { pingSince = nil; endWebProcess() }
+                return
+            }
+            pingSince = Date()
+            web.evaluateJavaScript("1") { [weak self] _, _ in self?.pingSince = nil }
+        }
+        private func endWebProcess() {
+            guard let web else { return }
+            let key = "_webProcessIdentifier"
+            if web.responds(to: NSSelectorFromString(key)), let pid = (web.value(forKey: key) as? NSNumber)?.int32Value, pid > 1 {
+                kill(pid, SIGKILL)   // webViewWebContentProcessDidTerminate reloads the page
+            } else if let html = lastHTML, !html.isEmpty {
+                reload(html, keepScroll: false, cover: false)
+            }
+        }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            pingSince = nil
+            guard let html = lastHTML, !html.isEmpty else { return }
+            reload(html, keepScroll: true, cover: false)
+        }
+        deinit { pingTimer?.invalidate() }
+
+        /// The lighter preview from the first frame: a flag in the head, ahead of the page's own scripts.
+        static func withLiteFlag(_ html: String) -> String {
+            guard let r = html.range(of: #"<head[^>]*>"#, options: [.regularExpression, .caseInsensitive]) else { return html }
+            var out = html
+            out.insert(contentsOf: "<script>window.__dsPerfBoot=true</script>", at: r.upperBound)
+            return out
+        }
+
         /// Reloads without flicker: a snapshot of the current page covers the view while the new one loads,
         /// the scroll position is restored (same design and page), then the snapshot fades out.
         func reload(_ html: String, keepScroll: Bool, cover: Bool) {
@@ -538,7 +647,7 @@ struct WebPreview: NSViewRepresentable {
             let go: (CGPoint?) -> Void = { [weak self] point in
                 guard let self, self.loadGeneration == generation else { return }
                 if keepScroll, let point { self.restoreScroll = point } else if !keepScroll { self.restoreScroll = nil }
-                web.loadHTMLString(html, baseURL: URL(string: "https://preview.local/"))
+                web.loadHTMLString(self.perfLite ? Self.withLiteFlag(html) : html, baseURL: URL(string: "https://preview.local/"))
                 // Never leave the snapshot up if the page doesn't finish.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                     if self?.loadGeneration == generation { self?.container?.hideCover() }
@@ -588,6 +697,8 @@ struct WebPreview: NSViewRepresentable {
         var threeStage = false
         var on3DEvent: (([String: Any]) -> Void)?
         var threeScript = ""
+        var perfLite = false
+        var onPerf: (([String: Any]) -> Void)?
         var on3D: ((Bool) -> Void)?
         private var found3D = false
         private var check3D = 0
@@ -664,7 +775,7 @@ struct WebPreview: NSViewRepresentable {
         func applyInspect() {
             let json = (try? JSONSerialization.data(withJSONObject: marks)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
             web?.evaluateJavaScript("window.__ldsC && window.__ldsC(\(commenting && !loading)); window.__lds && window.__lds(\((inspecting || editMode) && !commenting), \(editMode)); window.__ldsMeasure && window.__ldsMeasure(\(measuring)); window.__ldsMarks && window.__ldsMarks(\(json)); window.__ldsText && window.__ldsText(\(editingText)); window.__ldsPeerSel = \(js(editScope ?? "")); window.__ldsState && window.__ldsState(\(js(editScope ?? selectedSelector ?? "")), \(js(editMode ? editState : ""))); window.__ldsSelected && window.__ldsSelected(\(js(selectedSelector ?? "")))")
-            web?.evaluateJavaScript("window.__ds3dView && window.__ds3dView('\(threeView.rawValue)'); window.__ds3dSpin && window.__ds3dSpin(\(threeSpin)); window.__ds3dStage && window.__ds3dStage(\(threeStage)); window.__ds3dAnimate && window.__ds3dAnimate(\(threeAnimate)); \(threeScript)")
+            web?.evaluateJavaScript("window.__dsPerfLite && window.__dsPerfLite(\(perfLite)); window.__ds3dView && window.__ds3dView('\(threeView.rawValue)'); window.__ds3dSpin && window.__ds3dSpin(\(threeSpin)); window.__ds3dStage && window.__ds3dStage(\(threeStage)); window.__ds3dAnimate && window.__ds3dAnimate(\(threeAnimate)); \(threeScript)")
             applyTweaks(force: false)
             applyElementCSS(force: false)
             applyDeck(force: false)
@@ -776,6 +887,10 @@ struct WebPreview: NSViewRepresentable {
             }
             if message.name == "ldsMotion" {
                 if let d = message.body as? [String: Any] { onMotion?(d) }
+                return
+            }
+            if message.name == "ldsPerf" {
+                if let d = message.body as? [String: Any] { let cb = onPerf; DispatchQueue.main.async { cb?(d) } }
                 return
             }
             if message.name == "lds3d" {

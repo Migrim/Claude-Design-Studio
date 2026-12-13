@@ -12,7 +12,7 @@ struct PreviewLoading: View {
             .opacity(shown ? 1 : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .textBackgroundColor))
-            .onAppear { withAnimation(.easeOut(duration: 0.25).delay(delay)) { shown = true } }
+            .onAppear { withMotion(.easeOut(duration: 0.25).delay(delay)) { shown = true } }
             .accessibilityElement()
             .accessibilityLabel("Loading design")
     }

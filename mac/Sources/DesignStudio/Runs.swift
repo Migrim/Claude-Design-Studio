@@ -9,6 +9,7 @@ final class LiveRun {
     let pid: String
     init(pid: String) { self.pid = pid }
 
+    var optimizing = false   // an optimize run: the preview stays closed meanwhile
     var phase: AppModel.Phase = .starting
     var startedAt = Date()
     var writingStartedAt: Date?

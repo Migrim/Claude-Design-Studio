@@ -254,7 +254,7 @@ struct FileViewer: View {
                     Button("Edit in Design System") { model.openSystem(id) }.controlSize(.small)
                 }
                 Button { model.openFile = nil } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless).help("Show design")
+                    .buttonStyle(.borderless).help("Show design").accessibilityLabel("Show design")
             }
             .padding(.horizontal, 14).frame(height: 38)
             Divider()

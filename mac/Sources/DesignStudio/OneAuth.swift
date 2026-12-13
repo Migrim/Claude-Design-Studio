@@ -519,12 +519,12 @@ struct AccountPopover: View {
                         Task { await account.refresh() }
                     }
                 }
-                PopoverRow(title: "Manage Account…", icon: "person.crop.circle") {
+                PopoverRow(title: "Manage on the Web", icon: "arrow.up.right.square") {
                     NSWorkspace.shared.open(OneAuthConfig.dashboardURL); close()
                 }
                 Divider().padding(.vertical, 4)
                 PopoverRow(title: "Sign Out", icon: "rectangle.portrait.and.arrow.right", destructive: true) {
-                    close(); account.signOut()
+                    close(); Task { await SyncEngine.shared.signOutAccount() }
                 }
             }
         }

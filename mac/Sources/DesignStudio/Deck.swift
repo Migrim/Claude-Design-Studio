@@ -852,7 +852,7 @@ struct DeckStrip: View {
             Button { model.goToSlide(model.deckSlide - 1) } label: { Image(systemName: "chevron.left") }
                 .buttonStyle(.borderless)
                 .disabled(model.deckSlide <= 0)
-                .help("Previous slide (←)")
+                .help("Previous slide (←)").accessibilityLabel("Previous slide")
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -864,12 +864,12 @@ struct DeckStrip: View {
                     }
                     .padding(.vertical, 6).padding(.horizontal, 2)
                 }
-                .onChange(of: model.deckSlide) { _, i in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(i, anchor: .center) } }
+                .onChange(of: model.deckSlide) { _, i in withMotion(.easeOut(duration: 0.2)) { proxy.scrollTo(i, anchor: .center) } }
             }
             Button { model.goToSlide(model.deckSlide + 1) } label: { Image(systemName: "chevron.right") }
                 .buttonStyle(.borderless)
                 .disabled(model.deckSlide >= count - 1)
-                .help("Next slide (→)")
+                .help("Next slide (→)").accessibilityLabel("Next slide")
             VStack(alignment: .trailing, spacing: 3) {
                 Text(count > 0 ? "\(model.deckSlide + 1) / \(count)" : "–")
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
@@ -944,12 +944,16 @@ struct DeckNotesBar: View {
 /// Shown while a deck export is running.
 struct ExportProgressPill: View {
     var text: String
+    var eta: String? = nil
     var onHide: (() -> Void)? = nil
     var onCancel: (() -> Void)? = nil
     var body: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text(text).font(.system(size: 12, weight: .medium)).monospacedDigit()
+            VStack(alignment: .leading, spacing: 0) {
+                Text(text).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                if let eta { Text(eta).font(.system(size: 10)).foregroundStyle(.secondary) }
+            }
             if let onHide {
                 Button("Hide", action: onHide).buttonStyle(.borderless).font(.system(size: 12)).foregroundStyle(Color.appAccent)
                     .help("Export in the background")

@@ -19,7 +19,7 @@ struct DesignStudioApp: App {
                     // sidebar list lays out without its titlebar inset and visibly jumps down when the blur ends.
                     .background(Color(nsColor: .windowBackgroundColor))   // the UI relies on the window fill, which is clear during the splash
                     .opacity(uiHidden ? 0 : 1)
-                    .animation(.easeOut(duration: 0.15), value: uiHidden)
+                    .motion(.easeOut(duration: 0.15), value: uiHidden)
                     .background(WindowCloseGuard())
                     .background(OpenWindowCapture())
                     .onAppear { AppModel.shared = model }
@@ -59,7 +59,7 @@ struct DesignStudioApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Design") { model.homeDraft = ""; model.goHome() }.keyboardShortcut("n")
+                Button("New Design") { model.homeDraft = ""; model.goHome(); AppDelegate.reopenWindowIfNone() }.keyboardShortcut("n")
                 Button("Library: Designs") { model.openGallery() }.keyboardShortcut("d", modifiers: [.command, .shift])
                 Button("Library: Design Systems") { model.openSystems() }.keyboardShortcut("y", modifiers: [.command, .shift])
             }
@@ -988,6 +988,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static var openMainWindow: (() -> Void)?
 
     func applicationWillTerminate(_ notification: Notification) { Store.flush() }
+
+    /// Dock click / re-launch with no window on screen: bring the main window back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { AppDelegate.reopenWindowIfNone(); return false }
+        return true
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let m = AppModel.shared, !m.confirmLeaveCode() { AppDelegate.reopenWindowIfNone(); return .terminateCancel }

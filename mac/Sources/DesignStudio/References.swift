@@ -144,7 +144,7 @@ struct ReferencePickerSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             Group {
                 if let v = p.versions.last {
-                    ThumbnailView(html: model.thumbnailHTML(v, for: p), deck: p.isDeck)
+                    ThumbnailView(html: model.thumbnailHTML(v, for: p), identity: model.thumbnailIdentity(v, for: p), deck: p.isDeck)
                 } else {
                     ThumbnailPlaceholder()
                 }

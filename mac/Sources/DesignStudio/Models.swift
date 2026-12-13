@@ -150,6 +150,7 @@ struct ChatMessage: Codable, Hashable, Identifiable {
     var baseVersion: Int? = nil    // the version this reply's changes were made on (for "View changes")
     var copyText: String? = nil    // a "Copy prompt" button under a command's output (the Claude Code handoff)
     var attached: [String]? = nil  // names of the attached files
+    var exportPath: String? = nil  // role "export": the file or folder an export saved
     var id: String { "\(role)-\(at)-\(text.hashValue)" }
 }
 
@@ -236,6 +237,8 @@ struct Project: Codable, Identifiable, Hashable {
     var allowedRules: [String]? = nil
     /// Other designs this one builds on (ids): Claude reads their latest version, e.g. a flyer for an app design.
     var references: [String]? = nil
+    /// Assets of the asset library this design uses (everything, some folders or single assets).
+    var assetUse: AssetUse? = nil
     /// The sidebar project this design is in (see Folders.swift).
     var folderID: String? = nil
     /// A kind of prototype chosen on Home (see `DesignPreset`): Claude is told to use its skill.

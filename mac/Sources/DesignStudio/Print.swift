@@ -226,7 +226,7 @@ struct PrintZoomBar: View {
             Button { model.zoomOut() } label: { Image(systemName: "minus").frame(width: 22, height: 22).contentShape(Rectangle()) }
                 .buttonStyle(.borderless)
                 .keyboardShortcut("-", modifiers: .command)
-                .help("Zoom out (⌘−)")
+                .help("Zoom out (⌘−)").accessibilityLabel("Zoom out")
                 .disabled(model.printZoomValue <= 0.26)
             Menu {
                 Button("Fit Width") { model.printZoom = .fitWidth }.keyboardShortcut("0", modifiers: .command)
@@ -247,7 +247,7 @@ struct PrintZoomBar: View {
             Button { model.zoomIn() } label: { Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle()) }
                 .buttonStyle(.borderless)
                 .keyboardShortcut("=", modifiers: .command)
-                .help("Zoom in (⌘+)")
+                .help("Zoom in (⌘+)").accessibilityLabel("Zoom in")
                 .disabled(model.printZoomValue >= 3.99)
         }
         .padding(.horizontal, 8)
@@ -264,10 +264,10 @@ struct PagePager: View {
         let n = model.printPageCount, i = min(model.printPage, n - 1)
         HStack(spacing: 4) {
             Button { model.stepPrintPage(-1) } label: { Image(systemName: "chevron.left").frame(width: 26, height: 26).contentShape(Rectangle()) }
-                .disabled(i <= 0).help("Previous page (←)")
+                .disabled(i <= 0).help("Previous page (←)").accessibilityLabel("Previous page")
             Text("\(i + 1) / \(n)").font(.system(size: 12, weight: .medium).monospacedDigit()).frame(minWidth: 44)
             Button { model.stepPrintPage(1) } label: { Image(systemName: "chevron.right").frame(width: 26, height: 26).contentShape(Rectangle()) }
-                .disabled(i >= n - 1).help("Next page (→)")
+                .disabled(i >= n - 1).help("Next page (→)").accessibilityLabel("Next page")
         }
         .buttonStyle(.borderless)
         .foregroundStyle(.primary)

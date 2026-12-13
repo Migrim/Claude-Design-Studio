@@ -43,8 +43,8 @@ final class ThumbnailStore {
     nonisolated static func isLive(_ html: String) -> Bool { html.contains("WebGLRenderer") || html.contains("webgl") }
 
     /// Makes sure an image for `key` exists: from disk if it was rendered before, else queued for rendering.
-    func request(_ job: Job) {
-        let key = job.key
+    /// `html` is only evaluated when the image has to be rendered, so cards that are already cached stay cheap.
+    func request(key: String, size: CGSize, dark: Bool, deck: Bool, html: @escaping () -> String) {
         guard images[key] == nil, !requested.contains(key) else { return }
         requested.insert(key)
         let file = Self.dir.appendingPathComponent(key + ".jpg")
@@ -53,6 +53,7 @@ final class ThumbnailStore {
             if let data, let img = NSImage(data: data) {
                 images[key] = img
             } else {
+                let job = Job(key: key, html: html(), size: size, dark: dark, deck: deck)
                 pending.append(job)
                 drain()
             }
@@ -177,7 +178,9 @@ private final class ThumbnailRenderer: NSObject, WKNavigationDelegate {
 /// A design rendered as a still image, with a placeholder until the image is ready.
 /// `viewport` is the page size it is rendered at; the image fills the view from the top.
 struct ThumbnailView: View {
-    let html: String
+    let html: () -> String
+    /// A cheap stand-in for the HTML in the cache key (e.g. the version's content hash), so the page isn't built or hashed on every redraw.
+    var identity: String? = nil
     var viewport = CGSize(width: 1280, height: 800)
     var alignment: Alignment = .top
     /// `html` is a deck (the design's HTML without the deck runtime): show its first slide.
@@ -188,9 +191,15 @@ struct ThumbnailView: View {
     @State private var store = ThumbnailStore.shared
     @Environment(\.colorScheme) private var scheme
 
+    init(html: @autoclosure @escaping () -> String, identity: String? = nil, viewport: CGSize = CGSize(width: 1280, height: 800),
+         alignment: Alignment = .top, deck: Bool = false, fill: Bool = true, backdrop: Color? = nil) {
+        self.html = html; self.identity = identity; self.viewport = viewport
+        self.alignment = alignment; self.deck = deck; self.fill = fill; self.backdrop = backdrop
+    }
+
     var body: some View {
         let dark = scheme == .dark && !deck
-        let key = ThumbnailStore.key(html, size: viewport, dark: dark, deck: deck)
+        let key = ThumbnailStore.key(identity ?? html(), size: viewport, dark: dark, deck: deck)
         GeometryReader { g in
             ZStack {
                 if let backdrop { backdrop }
@@ -207,9 +216,9 @@ struct ThumbnailView: View {
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.25), value: store.images[key] != nil)
+            .motion(.easeOut(duration: 0.25), value: store.images[key] != nil)
         }
-        .task(id: key) { store.request(.init(key: key, html: html, size: viewport, dark: dark, deck: deck)) }
+        .task(id: key) { store.request(key: key, size: viewport, dark: dark, deck: deck, html: html) }
     }
 }
 
@@ -245,7 +254,7 @@ struct ThumbnailPlaceholder: View {
             }
             .opacity(pulse ? 0.55 : 1)
         }
-        .onAppear { withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulse = true } }
+        .onAppear { withMotion(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulse = true } }
         .accessibilityLabel("Loading preview")
     }
 }

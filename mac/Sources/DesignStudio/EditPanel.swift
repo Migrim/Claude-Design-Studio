@@ -105,10 +105,10 @@ private struct ElementInspector: View {
                 Spacer(minLength: 4)
                 Button { model.selectElement(sel.parent) } label: { Image(systemName: "arrow.up.left") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary).disabled(sel.parent.isEmpty)
-                    .help("Select the parent element")
+                    .help("Select the parent element").accessibilityLabel("Select the parent element")
                 Button { model.editSelection = nil } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary)
-                    .help("Deselect (Esc)")
+                    .help("Deselect (Esc)").accessibilityLabel("Deselect")
             }
             .padding(.horizontal, 14).frame(height: 40)
             Divider()
@@ -587,7 +587,7 @@ private struct ColorField: View {
             }
             if allowNone {
                 Button { commit("transparent") } label: { Image(systemName: "nosign") }
-                    .buttonStyle(.borderless).help("No background")
+                    .buttonStyle(.borderless).help("No background").accessibilityLabel("No background")
                     .disabled(isNone)
             }
         }

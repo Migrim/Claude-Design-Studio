@@ -200,6 +200,8 @@ struct SyncState: Codable {
     var lastSync: Double?
     /// Whether the cloud copies' shared titles match the "show names" setting (nil = never sent any).
     var namesSynced: Bool?
+    /// The asset library's records, by cloud id ("asset-…").
+    var assets: [String: SyncRecord]?
 
     static var url: URL {
         let fm = FileManager.default
@@ -231,6 +233,10 @@ final class SyncEngine {
     var enabled: Bool = UserDefaults.standard.bool(forKey: "syncEnabled") {
         didSet { UserDefaults.standard.set(enabled, forKey: "syncEnabled") }
     }
+    /// Turning sync off or signing out on the last syncing device also removes the cloud copy.
+    var deleteOnLeave: Bool = UserDefaults.standard.object(forKey: "syncDeleteOnLeave") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(deleteOnLeave, forKey: "syncDeleteOnLeave") }
+    }
     /// On but not running: nothing is sent or fetched until resumed. A pass already under way finishes.
     var paused: Bool = UserDefaults.standard.bool(forKey: "syncPaused") {
         didSet {
@@ -259,6 +265,16 @@ final class SyncEngine {
             UserDefaults.standard.set(shareNames, forKey: "syncShareNames")
             if enabled { Task { await syncNow() } }
         }
+    }
+    /// What goes to the cloud. Turning one off stops syncing it; copies already in the cloud stay as they are.
+    var includeDesigns: Bool = UserDefaults.standard.object(forKey: "syncDesigns") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(includeDesigns, forKey: "syncDesigns"); if includeDesigns && enabled { Task { await syncNow() } } }
+    }
+    var includeArchived: Bool = UserDefaults.standard.object(forKey: "syncArchived") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(includeArchived, forKey: "syncArchived"); if includeArchived && enabled { Task { await syncNow() } } }
+    }
+    var includeAssets: Bool = UserDefaults.standard.object(forKey: "syncAssetLibrary") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(includeAssets, forKey: "syncAssetLibrary"); if includeAssets && enabled { Task { await syncNow() } } }
     }
     private(set) var syncing = false
     private(set) var lastSync: Date?
@@ -335,16 +351,49 @@ final class SyncEngine {
         guard OneAuthAccount.shared.isSignedIn else { error = OneAuthAPI.message(for: "signed_out"); return }
         do {
             let remote = try await fetchRemote()
+            let assets = (try? await fetchRemote(assets: true)) ?? [:]
             paused = false
             enabled = true
+            lastBeat = nil
             if SyncCrypto.hasKey { needsKey = false }
-            else if remote.values.contains(where: { !$0.deleted }) { needsKey = true; return }
+            else if remote.values.contains(where: { !$0.deleted }) || assets.values.contains(where: { !$0.deleted }) { needsKey = true; return }
             else { SyncCrypto.save(SyncCrypto.newKey()); needsKey = false; showRecovery = true }
             await syncNow()
         } catch { self.error = error.localizedDescription }
     }
 
-    func turnOff() { enabled = false; paused = false; needsKey = false; debounce?.cancel() }
+    func turnOff() {
+        let wasOn = enabled
+        enabled = false; paused = false; needsKey = false; debounce?.cancel()
+        if wasOn { Task { await leaveCloud() } }
+    }
+
+    /// Asks before this Mac stops syncing, when that may remove the cloud copy. False = the user said no.
+    func confirmLeaving(_ title: String, button: String) -> Bool {
+        guard enabled, deleteOnLeave else { return true }
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = title
+        a.informativeText = "If no other device is syncing, your designs and assets are also deleted from One-Auth. Designs on this Mac stay."
+        a.addButton(withTitle: button)
+        a.addButton(withTitle: "Cancel")
+        return a.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Signs out, first leaving the cloud (while the sign-in still works). Gives up waiting after 15 seconds.
+    func signOutAccount() async {
+        guard confirmLeaving("Sign out of One-Auth?", button: "Sign Out") else { return }
+        if enabled {
+            enabled = false; paused = false; needsKey = false; debounce?.cancel()
+            await withTaskGroup(of: Void.self) { g in
+                g.addTask { await self.leaveCloud() }
+                g.addTask { try? await Task.sleep(for: .seconds(15)) }
+                await g.next()
+                g.cancelAll()
+            }
+        }
+        OneAuthAccount.shared.signOut()
+    }
 
     /// A pass that has finished when this returns (also if one was already running).
     func syncAndWait() async {
@@ -361,11 +410,12 @@ final class SyncEngine {
         do {
             // Prove the key by opening one of the stored designs.
             let remote = try await fetchRemote()
-            for sample in remote.values where !sample.deleted {
+            let assets = (try? await fetchRemote(assets: true)) ?? [:]
+            for sample in Array(remote.values) + Array(assets.values) where !sample.deleted {
                 let r = try await SyncAPI.send("GET", "api/v1/sync/projects/\(sample.id)")
                 try r.require()
                 if SyncCrypto.isReadable(r.data) { continue }   // opens with any key, so proves nothing
-                do { _ = try SyncCodec.unpack(r.data, id: sample.id, key: key) }
+                do { _ = try SyncCrypto.open(r.data, id: sample.id, key: key) }
                 catch { self.error = "That recovery key doesn't match the one used for your synced designs."; return false }
                 break
             }
@@ -381,7 +431,7 @@ final class SyncEngine {
     func deleteCloudData() async {
         error = nil
         do {
-            for r in try await fetchRemote().values {
+            for r in Array(try await fetchRemote().values) + Array(try await fetchRemote(assets: true).values) {
                 try await SyncAPI.send("DELETE", "api/v1/sync/projects/\(r.id)", query: ["now": "1"]).require()
             }
             state = SyncState(); state.save()
@@ -389,16 +439,107 @@ final class SyncEngine {
         } catch { self.error = error.localizedDescription }
     }
 
+    // MARK: Devices
+    //
+    // Each Mac that syncs keeps a small record in the cloud ("device-<id>"). When a Mac stops syncing it removes its own,
+    // and if nobody else is left the cloud copy goes too. If it can't be sure (offline, server error), nothing is deleted.
+
+    struct Device: Identifiable, Equatable { var id: String; var name: String; var seen: Date?; var isThis: Bool }
+    private struct DeviceWire: Codable { var name: String; var seen: Double }
+
+    private static let staleAfter: TimeInterval = 90 * 86_400   // a device unseen this long no longer counts
+    var devices: [Device] = []
+    private var lastBeat: Date?
+
+    private static var deviceID: String {
+        if let id = UserDefaults.standard.string(forKey: "syncDeviceID") { return id }
+        let id = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(id, forKey: "syncDeviceID")
+        return id
+    }
+    private var deviceRID: String { "device-" + Self.deviceID }
+
+    private func listAll() async throws -> [Remote] {
+        let r = try await SyncAPI.send("GET", "api/v1/sync/projects")
+        try r.require()
+        return (r.json["projects"] as? [[String: Any]] ?? []).compactMap { p in
+            guard let id = p["id"] as? String else { return nil }
+            return Remote(id: id, version: p["version"] as? Int ?? 0, sha: p["sha256"] as? String ?? "",
+                          deleted: !(p["deleted_at"] is NSNull) && p["deleted_at"] != nil)
+        }
+    }
+
+    /// Tells the cloud this Mac is syncing (at most every 6 hours).
+    func beat() async {
+        guard enabled, !paused, OneAuthAccount.shared.isSignedIn else { return }
+        if let t = lastBeat, Date().timeIntervalSince(t) < 6 * 3600 { return }
+        do {
+            let wire = DeviceWire(name: Host.current().localizedName ?? "Mac", seen: Date().timeIntervalSince1970)
+            let blob = try SyncCrypto.readable(JSONEncoder().encode(wire))
+            let mine = try await listAll().first { $0.id == deviceRID && !$0.deleted }
+            let headers = mine.map { ["If-Match": "\"\($0.sha)\""] } ?? ["If-None-Match": "*"]
+            try await SyncAPI.send("PUT", "api/v1/sync/projects/\(deviceRID)", body: blob, headers: headers).require()
+            lastBeat = Date()
+        } catch { /* the next pass tries again */ }
+    }
+
+    private func device(from r: Remote) async -> Device {
+        let unknown = Device(id: r.id, name: "Another Mac", seen: nil, isThis: r.id == deviceRID)
+        guard let resp = try? await SyncAPI.send("GET", "api/v1/sync/projects/\(r.id)"), resp.ok, SyncCrypto.isReadable(resp.data),
+              let plain = try? SyncCrypto.open(resp.data, id: r.id, key: SymmetricKey(size: .bits256)),
+              let w = try? JSONDecoder().decode(DeviceWire.self, from: plain) else { return unknown }
+        return Device(id: r.id, name: w.name, seen: Date(timeIntervalSince1970: w.seen), isThis: r.id == deviceRID)
+    }
+
+    /// The Macs that sync to this account, for Settings.
+    func loadDevices() async {
+        guard OneAuthAccount.shared.isSignedIn, let all = try? await listAll() else { return }
+        var out: [Device] = []
+        for r in all where r.id.hasPrefix("device-") && !r.deleted { out.append(await device(from: r)) }
+        devices = out.sorted { ($0.isThis ? 1 : 0, $0.seen ?? .distantPast) > ($1.isThis ? 1 : 0, $1.seen ?? .distantPast) }
+    }
+
+    /// Takes a device that no longer syncs (a Mac that was sold, say) out of the list.
+    func removeDevice(_ id: String) async {
+        guard id.hasPrefix("device-") else { return }
+        _ = try? await SyncAPI.send("DELETE", "api/v1/sync/projects/\(id)", query: ["now": "1"])
+        await loadDevices()
+    }
+
+    /// Whether another Mac still syncs. Throws when that can't be told, so callers keep the data.
+    private func othersStillSync() async throws -> Bool {
+        for r in try await listAll() where r.id.hasPrefix("device-") && r.id != deviceRID && !r.deleted {
+            let d = await device(from: r)
+            guard let seen = d.seen else { return true }   // can't read it: assume it's alive
+            if Date().timeIntervalSince(seen) < Self.staleAfter { return true }
+        }
+        return false
+    }
+
+    /// This Mac stops syncing: its record goes, and if it was the last one (and the setting is on) so does the cloud copy.
+    func leaveCloud() async {
+        for _ in 0..<60 where syncing { try? await Task.sleep(for: .milliseconds(500)) }   // let a running pass finish
+        guard OneAuthAccount.shared.isSignedIn else { return }
+        do {
+            let r = try await SyncAPI.send("DELETE", "api/v1/sync/projects/\(deviceRID)", query: ["now": "1"])
+            if !r.ok && r.status != 404 { return }   // couldn't leave properly: keep everything
+            lastBeat = nil; devices = []
+            guard deleteOnLeave else { return }
+            if try await !othersStillSync() { await deleteCloudData() }
+        } catch { /* offline or server trouble: keep the cloud copy */ }
+    }
+
     // MARK: The pass
 
     struct Remote { var id: String; var version: Int; var sha: String; var deleted: Bool }
 
-    private func fetchRemote() async throws -> [String: Remote] {
-        let r = try await SyncAPI.send("GET", "api/v1/sync/projects")
+    private func fetchRemote(assets: Bool = false) async throws -> [String: Remote] {
+        let r = try await SyncAPI.send("GET", "api/v1/sync/projects", query: assets ? ["kind": "assets"] : [:])
         try r.require()
         var out: [String: Remote] = [:]
         for p in r.json["projects"] as? [[String: Any]] ?? [] {
-            guard let id = p["id"] as? String else { continue }
+            // A server that doesn't know about assets lists them with the designs: they are not designs.
+            guard let id = p["id"] as? String, !id.hasPrefix("device-"), id.hasPrefix("asset-") == assets else { continue }
             out[id] = Remote(id: id, version: p["version"] as? Int ?? 0, sha: p["sha256"] as? String ?? "",
                              deleted: !(p["deleted_at"] is NSNull) && p["deleted_at"] != nil)
         }
@@ -441,6 +582,7 @@ final class SyncEngine {
             }
         } while rerun && passes < 3   // a follow-up pass (conflict copies, stale uploads); never loops for ever
         await refreshUsage()
+        await beat()
     }
 
     private struct Summary { var changedLocal: [String] = [], removedLocal: [String] = [], conflicts = 0, refused = 0, namesProblem: String? }
@@ -595,7 +737,10 @@ final class SyncEngine {
         let ids = known.union(remote.keys).union(state.records.keys).sorted()
         var storageFull = false
 
+        let archived = Set(model?.archivedProjects.map(\.id) ?? [])
         for id in ids {
+            if !includeDesigns { break }
+            if !includeArchived && archived.contains(id) { continue }   // kept on this Mac only
             if model?.runs[id] != nil { continue }   // Claude is working on it right now
             let rec = state.records[id]
             let r = remote[id]
@@ -682,7 +827,142 @@ final class SyncEngine {
             do { try await syncNames(known: known) } catch { summary.namesProblem = error.localizedDescription }
         }
         state.save()
+        do { if includeAssets { try await syncAssets(key: key) } } catch let f as OneAuthAPI.Failure where f.reason == "quota_exceeded" || f.reason == "too_many_assets" {
+            summary.namesProblem = summary.namesProblem ?? OneAuthAPI.message(for: f.reason)
+        }
         return summary
+    }
+
+    // MARK: Assets
+    //
+    // Each asset of the library is its own cloud item ("asset-<id>"), sealed like a design. Both sides changing is
+    // settled by the newer edit: assets are small and nobody edits one on two Macs at once.
+
+    private func unpackAsset(_ blob: Data, id: String, key: SymmetricKey) throws -> AssetWire {
+        try JSONDecoder().decode(AssetWire.self, from: try SyncCrypto.open(blob, id: id, key: key))
+    }
+
+    /// Uploads one asset. False = not stored this time (too big, or changed meanwhile: the next pass retries).
+    private func uploadAsset(_ a: LibraryAsset, canon: Data, hash: String, key: SymmetricKey, ifMatch: String?) async throws -> Bool {
+        let rid = a.remoteID
+        let plain = !encrypt
+        let blob = plain ? try SyncCrypto.readable(canon) : try SyncCrypto.seal(canon, id: rid, key: key)
+        if let max = usage?.maxFile, max > 0, blob.count > max {
+            model?.assets.syncIssues[a.id] = "Too big for your plan's sync limit (\(max / 1_000_000) MB per file)."
+            return false
+        }
+        var headers: [String: String] = [:]
+        if let ifMatch { headers["If-Match"] = "\"\(ifMatch)\"" } else { headers["If-None-Match"] = "*" }
+        let r = try await SyncAPI.send("PUT", "api/v1/sync/projects/\(rid)", body: blob, headers: headers)
+        switch r.status {
+        case 200, 201:
+            model?.assets.syncIssues[a.id] = nil
+            state.assets?[rid] = SyncRecord(remoteSha: r.json["sha256"] as? String ?? "", remoteVersion: r.json["version"] as? Int ?? 0,
+                                            localHash: hash, mtime: a.updatedAt, size: a.size, plain: plain)
+            state.save()
+            return true
+        case 409, 428: rerun = true; return false
+        case 413 where r.reason == nil || r.reason == "file_too_large":
+            model?.assets.syncIssues[a.id] = "Too big for the server to accept."
+            return false
+        default: try r.require(); return false
+        }
+    }
+
+    private func downloadAsset(_ rid: String, key: SymmetricKey) async throws -> (wire: AssetWire, sha: String, version: Int, plain: Bool)? {
+        let r = try await SyncAPI.send("GET", "api/v1/sync/projects/\(rid)")
+        try r.require()
+        let plain = SyncCrypto.isReadable(r.data)
+        if plain, encrypt, state.assets?[rid]?.plain != true { return nil }   // see `download`
+        do { return (try unpackAsset(r.data, id: rid, key: key), SyncCodec.hash(r.data), r.version ?? 0, plain) }
+        catch let e as SyncCrypto.Failure where e.errorDescription == "wrong_key" {
+            needsKey = true
+            throw SyncCrypto.Failure(errorDescription: "The sync key on this Mac doesn't match your synced assets. Enter your recovery key in Settings → Accounts.")
+        }
+    }
+
+    private func syncAssets(key: SymmetricKey) async throws {
+        guard let store = model?.assets else { return }
+        if state.assets == nil { state.assets = [:] }
+        let remote: [String: Remote]
+        do { remote = try await fetchRemote(assets: true) }
+        catch let f as OneAuthAPI.Failure where f.status == 404 { return }   // an older server
+        let local = Dictionary(uniqueKeysWithValues: store.items.map { ($0.remoteID, $0) })
+        var storageFull = false
+
+        func take(_ w: AssetWire, _ sha: String, _ version: Int, _ plain: Bool, rid: String) throws {
+            try store.apply(w)
+            guard let a = store.asset(remoteID: rid), let canon = store.wire(a) else { return }
+            state.assets?[rid] = SyncRecord(remoteSha: sha, remoteVersion: version, localHash: SyncCodec.hash(canon),
+                                            mtime: a.updatedAt, size: a.size, plain: plain)
+            state.save()
+        }
+
+        for rid in Set(local.keys).union(remote.keys).union(state.assets?.keys.map { $0 } ?? []).sorted() {
+            let rec = state.assets?[rid]
+            let live = remote[rid].flatMap { $0.deleted ? nil : $0 }
+            do {
+                guard let a = local[rid] else {
+                    if let live {
+                        if rec != nil { try await SyncAPI.send("DELETE", "api/v1/sync/projects/\(rid)").require(); state.assets?[rid] = nil }   // deleted here
+                        else if let d = try await downloadAsset(rid, key: key) { try take(d.wire, d.sha, d.version, d.plain, rid: rid) }          // new from another Mac
+                    } else { state.assets?[rid] = nil }
+                    continue
+                }
+                if !a.willSync {   // large and not chosen for sync: stays here (a cloud copy from before is removed)
+                    if rec != nil {
+                        if live != nil { try await SyncAPI.send("DELETE", "api/v1/sync/projects/\(rid)").require() }
+                        state.assets?[rid] = nil
+                    }
+                    continue
+                }
+                var canon: Data?
+                var hash = rec?.localHash ?? ""
+                if rec == nil || rec!.mtime != a.updatedAt || rec!.size != a.size {
+                    canon = store.wire(a)
+                    guard let c = canon else { continue }
+                    hash = SyncCodec.hash(c)
+                }
+                let localChanged = rec.map { $0.localHash != hash } ?? true
+                func send(ifMatch: String?) async throws {
+                    guard !storageFull else { return }
+                    guard let c = canon ?? store.wire(a) else { return }
+                    do { _ = try await uploadAsset(a, canon: c, hash: hash, key: key, ifMatch: ifMatch) }
+                    catch let f as OneAuthAPI.Failure where f.reason == "quota_exceeded" { storageFull = true; throw f }
+                }
+
+                if let live {
+                    if let rec {
+                        let remoteChanged = rec.remoteSha != live.sha
+                        if localChanged && remoteChanged {
+                            guard let d = try await downloadAsset(rid, key: key) else { continue }
+                            if d.wire.updatedAt > a.updatedAt { try take(d.wire, d.sha, d.version, d.plain, rid: rid) }
+                            else { try await send(ifMatch: d.sha) }
+                        } else if localChanged { try await send(ifMatch: rec.remoteSha) }
+                        else if remoteChanged, let d = try await downloadAsset(rid, key: key) { try take(d.wire, d.sha, d.version, d.plain, rid: rid) }
+                        else if rec.mtime != a.updatedAt || rec.size != a.size { state.assets?[rid]?.mtime = a.updatedAt; state.assets?[rid]?.size = a.size }
+                    } else if let d = try await downloadAsset(rid, key: key) {   // both sides have it, never synced here
+                        if d.wire.updatedAt > a.updatedAt { try take(d.wire, d.sha, d.version, d.plain, rid: rid) }
+                        else if SyncCodec.hash(canon ?? store.wire(a) ?? Data()) == d.sha || d.wire.updatedAt == a.updatedAt {
+                            state.assets?[rid] = SyncRecord(remoteSha: d.sha, remoteVersion: d.version, localHash: hash, mtime: a.updatedAt, size: a.size, plain: d.plain)
+                        } else { try await send(ifMatch: d.sha) }
+                    }
+                } else if let r = remote[rid], r.deleted {
+                    if rec != nil && !localChanged { store.drop(a.id); state.assets?[rid] = nil }   // deleted on another Mac
+                    else {
+                        try await SyncAPI.send("POST", "api/v1/sync/projects/\(rid)/restore").require()
+                        try await send(ifMatch: r.sha)
+                    }
+                } else {
+                    if rec != nil && !localChanged { continue }
+                    state.assets?[rid] = nil
+                    try await send(ifMatch: nil)
+                }
+            } catch let f as OneAuthAPI.Failure where f.reason == "too_many_assets" || f.reason == "quota_exceeded" {
+                error = f.reason == "too_many_assets" ? "The cloud holds at most 500 assets." : OneAuthAPI.message(for: "quota_exceeded")
+            }
+        }
+        state.save()
     }
 }
 
@@ -699,11 +979,12 @@ struct SyncSettingsSection: View {
     var body: some View {
         Section {
             Toggle(isOn: Binding(get: { sync.enabled }, set: { on in
-                if on { Task { await sync.turnOn() } } else { sync.turnOff() }
+                if on { Task { await sync.turnOn() } }
+                else if sync.confirmLeaving("Turn off cloud sync?", button: "Turn Off") { sync.turnOff() }
             })) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Sync designs")
-                    Text(sync.encrypt ? "End-to-end encrypted" : "Not encrypted").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Text("Cloud sync")
+                    Text(sync.encrypt ? "Encrypted end to end" : "Not encrypted: One-Auth can read synced designs").font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
             .disabled(!account.isSignedIn)
@@ -749,11 +1030,55 @@ struct SyncSettingsSection: View {
             }
             .padding(.vertical, 2)
         }
+        Text("What to sync").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 6)
+        Toggle(isOn: Binding(get: { sync.includeDesigns }, set: { sync.includeDesigns = $0 })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Designs")
+                Text("Pages, versions and chats.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+        }
+        Toggle(isOn: Binding(get: { sync.includeArchived }, set: { sync.includeArchived = $0 })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Include archived designs")
+                Text("Off: designs in the Archive stay on this Mac.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.leading, 18).disabled(!sync.includeDesigns)
+        Toggle(isOn: Binding(get: { sync.includeAssets }, set: { sync.includeAssets = $0 })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Assets")
+                Text("Fonts, images and snippets from your library. Large files are chosen one by one.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+        }
+        Text("Devices").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 6)
+        ForEach(sync.devices) { d in
+            LabeledContent {
+                if d.isThis { Text("This Mac").foregroundStyle(.secondary) }
+                else {
+                    Button("Remove") { Task { await sync.removeDevice(d.id) } }.controlSize(.small)
+                        .help("Stop counting this Mac as syncing")
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(d.name)
+                    if let s = d.seen { Text("Seen \(s.formatted(.relative(presentation: .named)))").font(.system(size: 11.5)).foregroundStyle(.secondary) }
+                }
+            }
+        }
+        Toggle(isOn: Binding(get: { sync.deleteOnLeave }, set: { sync.deleteOnLeave = $0 })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Delete from the cloud when the last device leaves")
+                Text("Turning off sync or signing out on the last syncing Mac removes the cloud copy. Designs on your Macs stay.")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task { await sync.loadDevices() }
+        Text("Privacy").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 6)
         Toggle(isOn: Binding(get: { sync.encrypt }, set: { on in
             if on { sync.encrypt = true } else { confirmDecrypt = true }
         })) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Encrypt designs")
+                Text("Encrypt synced data")
                 Text("Turn off to preview and edit on one-auth.net.")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
             }

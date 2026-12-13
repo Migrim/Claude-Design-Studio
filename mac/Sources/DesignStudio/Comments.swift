@@ -629,7 +629,7 @@ struct CommentRow: View {
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture { if number != nil && !editing && !working { model.toggleCommentSelection(comment.id) } }
-        .animation(.easeOut(duration: 0.2), value: working)
+        .motion(.easeOut(duration: 0.2), value: working)
         .onChange(of: editing) { _, on in if on { draft = comment.text; focused = true } }
     }
 

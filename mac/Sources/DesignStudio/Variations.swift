@@ -46,7 +46,7 @@ struct VariationsProgress: View {
                     Spacer()
                     Text(String(format: "%d:%02d", s / 60, s % 60)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
                     Button { model.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 16)) }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Stop")
+                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Stop").accessibilityLabel("Stop")
                 }
             }
             ForEach(model.variationJobs) { job in
@@ -173,7 +173,7 @@ private struct VariationTile: View {
         .contentShape(Rectangle())
         .onTapGesture { if status == nil { onPick() } }
         .onHover { hover = $0 && status == nil }
-        .animation(.easeOut(duration: 0.15), value: hover)
+        .motion(.easeOut(duration: 0.15), value: hover)
     }
 }
 
@@ -202,7 +202,7 @@ struct DirectionsCard: View {
                     Text("Planning \(plan.count) directions for this request").font(.system(size: 13, weight: .medium)).shimmer()
                     Spacer()
                     Button { model.cancelDirections() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 16)) }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Cancel")
+                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Cancel").accessibilityLabel("Cancel")
                 }
                 .padding(10)
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -223,7 +223,7 @@ struct DirectionsCard: View {
                         }
                         if plan.directions.count > 2 {
                             Button { model.directionPlan?.directions.remove(at: i) } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
-                                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Remove direction")
+                                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Remove direction").accessibilityLabel("Remove direction")
                         }
                     }
                     .padding(10)

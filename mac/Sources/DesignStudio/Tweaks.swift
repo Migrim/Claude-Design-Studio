@@ -385,7 +385,7 @@ struct TweakRow: View {
                 Text(tweak.label).font(.system(size: 12, weight: .medium)).lineLimit(1)
                 if modified {
                     Button { model.resetTweak(tweak.name) } label: { Image(systemName: "arrow.uturn.backward").font(.system(size: 10)) }
-                        .buttonStyle(.borderless).help("Reset to \(tweak.value)")
+                        .buttonStyle(.borderless).help("Reset to \(tweak.value)").accessibilityLabel("Reset to \(tweak.value)")
                 }
                 Spacer(minLength: 4)
                 if tweak.kind == .range {

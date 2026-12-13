@@ -169,7 +169,7 @@ struct GeneratingOrb: View {
         }
         .frame(width: 26, height: 26)
         .contentShape(Circle())
-        .animation(.easeOut(duration: 0.18), value: hovering)
+        .motion(.easeOut(duration: 0.18), value: hovering)
         .accessibilityLabel("Stop generating")
     }
 }

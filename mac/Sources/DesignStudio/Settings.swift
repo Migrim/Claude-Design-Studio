@@ -20,9 +20,70 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     }
 }
 
+/// One searchable setting: its name, extra words that should find it, and the pane it lives in.
+private struct SettingEntry: Identifiable {
+    var title: String, pane: SettingsPane, keywords = ""
+    var id: String { pane.rawValue + title }
+}
+
+private let settingsIndex: [SettingEntry] = [
+    .init(title: "Theme", pane: .general, keywords: "appearance light dark mode"),
+    .init(title: "Accent color", pane: .general, keywords: "appearance colour"),
+    .init(title: "Working animation", pane: .general, keywords: "orb appearance"),
+    .init(title: "Animate new messages", pane: .general, keywords: "chat"),
+    .init(title: "Open on launch", pane: .general, keywords: "startup home library"),
+    .init(title: "Show the splash screen", pane: .general, keywords: "startup"),
+    .init(title: "Show up-to-date plan limits on Home", pane: .general, keywords: "usage session week"),
+    .init(title: "Alert me when Claude needs an answer", pane: .alerts, keywords: "question notification sound"),
+    .init(title: "Mute while I'm looking at that design", pane: .alerts),
+    .init(title: "Notify me about designs that aren't on screen", pane: .alerts, keywords: "notifications"),
+    .init(title: "Model and effort for designs", pane: .claude, keywords: "opus sonnet haiku"),
+    .init(title: "Model and effort for design systems", pane: .claude, keywords: "opus sonnet haiku"),
+    .init(title: "Design prompt", pane: .claude, keywords: "system prompt guidance instructions"),
+    .init(title: "Search and read the web", pane: .permissions, keywords: "claude may internet"),
+    .init(title: "Run commands", pane: .permissions, keywords: "claude may shell sandbox"),
+    .init(title: "Ask you questions", pane: .permissions, keywords: "claude may"),
+    .init(title: "Anything else", pane: .permissions, keywords: "claude may files"),
+    .init(title: "Default design system", pane: .designs, keywords: "new designs"),
+    .init(title: "Page controls in the Edit tab", pane: .designs, keywords: "tweaks"),
+    .init(title: "Default device", pane: .designs, keywords: "preview"),
+    .init(title: "Show the device switch in the toolbar", pane: .designs, keywords: "preview devices"),
+    .init(title: "Review variation directions before building", pane: .designs, keywords: "while claude works versions"),
+    .init(title: "Fix preview errors automatically", pane: .designs, keywords: "quality checks"),
+    .init(title: "PNG resolution", pane: .designs, keywords: "export history scale"),
+    .init(title: "Keep versions", pane: .designs, keywords: "history delete old"),
+    .init(title: "Live preview", pane: .designs, keywords: "while claude works update interval"),
+    .init(title: "Check designs with screenshots", pane: .designs, keywords: "quality checks verify"),
+    .init(title: "Use skills", pane: .skills, keywords: "installed"),
+    .init(title: "Cloud sync", pane: .accounts, keywords: "cloud one-auth icloud"),
+    .init(title: "Encrypt synced data", pane: .accounts, keywords: "sync cloud encryption"),
+    .init(title: "Include archived designs", pane: .accounts, keywords: "cloud archive"),
+    .init(title: "Assets", pane: .accounts, keywords: "sync cloud library fonts images"),
+    .init(title: "Recovery key", pane: .accounts, keywords: "sync"),
+    .init(title: "Delete cloud data", pane: .accounts, keywords: "sync"),
+    .init(title: "Summarize full conversations", pane: .advanced, keywords: "compact context"),
+    .init(title: "Summarize when", pane: .advanced, keywords: "compact context full"),
+    .init(title: "Chat history for new conversations", pane: .advanced, keywords: "messages context"),
+    .init(title: "Imported codebases", pane: .advanced, keywords: "storage finder"),
+    .init(title: "Temporary files", pane: .advanced, keywords: "storage clear cache"),
+    .init(title: "Sounds", pane: .alerts, keywords: "finishes fails sound"),
+    .init(title: "Offline mode", pane: .advanced, keywords: "network web"),
+    .init(title: "Storage", pane: .advanced, keywords: "finder folder temporary files clear"),
+    .init(title: "Reset", pane: .advanced, keywords: "version"),
+]
+
 /// System Settings–style window: sidebar on the left, the chosen pane on the right.
 struct SettingsView: View {
     @AppStorage("settingsPane") private var pane: SettingsPane = .general
+    @State private var query = ""
+
+    private var results: [SettingEntry] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return settingsIndex.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.keywords.localizedCaseInsensitiveContains(q)
+            || $0.pane.rawValue.localizedCaseInsensitiveContains(q) }
+    }
+
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         NavigationSplitView {
@@ -45,6 +106,25 @@ struct SettingsView: View {
             .toolbar(removing: .sidebarToggle)
         } detail: {
             Group {
+                if searching {
+                    List {
+                        if results.isEmpty { Text("No settings match “\(query)”").foregroundStyle(.secondary) }
+                        ForEach(results) { r in
+                            Button { pane = r.pane; query = "" } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: r.pane.symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                                        .frame(width: 20, height: 20)
+                                        .background(r.pane.color.gradient, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    Text(r.title)
+                                    Spacer()
+                                    Text(r.pane.rawValue).font(.caption).foregroundStyle(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else {
                 switch pane {
                 case .general: GeneralSettings()
                 case .alerts: AlertSettings()
@@ -55,11 +135,13 @@ struct SettingsView: View {
                 case .accounts: AccountsSettings()
                 case .advanced: AdvancedSettings()
                 }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .navigationTitle(pane.rawValue)
+            .navigationTitle(searching ? "Search" : pane.rawValue)
         }
         .navigationSplitViewStyle(.balanced)
+        .searchable(text: $query, placement: .sidebar, prompt: "Search")
         .frame(width: 740, height: 560)
         .tint(Color.appAccent)
         .claudeSignInSheet(inSettings: true)
@@ -87,6 +169,7 @@ private let appBecameActive = NotificationCenter.default.publisher(for: NSApplic
 
 private struct GeneralSettings: View {
     @AppStorage("showSplash") private var showSplash = true
+    @AppStorage("animateMessages") private var animateMessages = true
     @AppStorage("theme") private var theme = "system"
     @AppStorage("orbStyle") private var orbStyle = "rubik"
     @State private var orbPreviewStart = Date()
@@ -111,7 +194,7 @@ private struct GeneralSettings: View {
                                 .help(c.name)
                         }
                         Divider().frame(height: 16)
-                        ColorPicker("", selection: Binding(
+                        ColorPicker("Custom accent color", selection: Binding(
                             get: { Color.appAccent },
                             set: { accent.hex = CSSColor.hex(NSColor($0)) }
                         ), supportsOpacity: false)
@@ -121,7 +204,7 @@ private struct GeneralSettings: View {
                 }
                 LabeledContent("Working animation") {
                     HStack(spacing: 10) {
-                        Picker("", selection: $orbStyle) {
+                        Picker("Working animation", selection: $orbStyle) {
                             ForEach(OrbStyle.allCases) { Text($0.name).tag($0.rawValue) }
                             Divider()
                             Text("Random").tag("random")
@@ -138,6 +221,9 @@ private struct GeneralSettings: View {
                     }
                 }
             }
+            Section("Chat") {
+                Toggle("Animate new messages", isOn: $animateMessages)
+            }
             Section("Startup") {
                 Picker("Open on launch", selection: $launchPage) {
                     Text("Home").tag("home")
@@ -147,7 +233,9 @@ private struct GeneralSettings: View {
                 Toggle("Show the splash screen", isOn: $showSplash)
             }
             Section("Usage") {
-                Toggle("Show up-to-date plan limits on Home", isOn: $autoRefresh)
+                Toggle(isOn: $autoRefresh) {
+                    SettingLabel("Show up-to-date plan limits on Home", "Keeps the session and weekly usage fresh.")
+                }
             }
         }
         .formStyle(.grouped)
@@ -235,7 +323,7 @@ private struct AlertSettings: View {
             Button { RunAlerts.play(value.wrappedValue) } label: { Image(systemName: "play.fill") }
                 .buttonStyle(.borderless)
                 .disabled(value.wrappedValue == "none")
-                .help("Play")
+                .help("Play").accessibilityLabel("Play")
         }
     }
 }
@@ -252,13 +340,21 @@ private struct ClaudeSettings: View {
     var body: some View {
         @Bindable var model = model
         Form {
-            Section("Designs") {
+            Section {
                 Picker("Model", selection: $model.model) { ForEach(modelOptions, id: \.id) { Text($0.label).tag($0.id) } }
                 Picker("Effort", selection: $model.effort) { ForEach(effortOptions, id: \.id) { Text($0.label).tag($0.id) } }
+            } header: {
+                Text("Designs")
+            } footer: {
+                Text("Used to build and edit designs. Higher effort is slower and uses more of your plan.")
             }
-            Section("Design systems") {
+            Section {
                 Picker("Model", selection: $model.systemModel) { ForEach(modelOptions, id: \.id) { Text($0.label).tag($0.id) } }
                 Picker("Effort", selection: $model.systemEffort) { ForEach(effortOptions, id: \.id) { Text($0.label).tag($0.id) } }
+            } header: {
+                Text("Design systems")
+            } footer: {
+                Text("Used to create and update design systems.")
             }
             Section {
                 InstructionEditor(title: "For designs", text: $designInstructions,
@@ -374,7 +470,9 @@ private struct PermissionSettings: View {
                 Toggle(isOn: $bashTools) {
                     SettingLabel("Run commands", "Sandboxed: they can only change the design's own files.")
                 }
-                Toggle("Ask you questions", isOn: $askQuestions)
+                Toggle(isOn: $askQuestions) {
+                    SettingLabel("Ask you questions", "Otherwise Claude decides on its own.")
+                }
             }
             Section {
                 Picker(selection: $askPermissions) {
@@ -425,7 +523,9 @@ private struct DesignSettings: View {
                     Text("None").tag("none")
                     ForEach(model.systems.systems) { Text($0.name).tag($0.id) }
                 }
-                Toggle("Page controls in the Edit tab", isOn: $tweaksEnabled)
+                Toggle(isOn: $tweaksEnabled) {
+                    SettingLabel("Page controls in the Edit tab", "Sliders and pickers for a design's colors and spacing.")
+                }
             }
             Section("Preview") {
                 Picker("Default device", selection: $defaultDevice) {
@@ -469,9 +569,11 @@ private struct DesignSettings: View {
                     Text("Normal").tag(1.5)
                     Text("Relaxed").tag(3.0)
                 } label: {
-                    Text("Live preview")
+                    SettingLabel("Live preview", "How often the preview updates as Claude writes.")
                 }
-                Toggle("Review variation directions before building", isOn: $reviewDirections)
+                Toggle(isOn: $reviewDirections) {
+                    SettingLabel("Review variation directions before building", "Pick which ideas get built.")
+                }
             }
             Section("Quality checks") {
                 Picker(selection: $verifyMode) {
@@ -479,9 +581,11 @@ private struct DesignSettings: View {
                     Text("New designs").tag("new")
                     Text("Every request").tag("all")
                 } label: {
-                    Text("Check designs with screenshots")
+                    SettingLabel("Check designs with screenshots", "Claude looks at its own result. Slower, but catches layout problems.")
                 }
-                Toggle("Fix preview errors automatically", isOn: $autoFixErrors)
+                Toggle(isOn: $autoFixErrors) {
+                    SettingLabel("Fix preview errors automatically", "Claude retries when the preview shows an error.")
+                }
             }
             Section("History and export") {
                 Picker(selection: Binding(get: { keepVersions }, set: { n in
@@ -493,7 +597,7 @@ private struct DesignSettings: View {
                     Text("Last 50").tag(50)
                     Text("Last 100").tag(100)
                 } label: {
-                    Text("Keep versions")
+                    SettingLabel("Keep versions", "Older versions are deleted as new ones are saved.")
                 }
                 Picker("PNG resolution", selection: $exportScale) {
                     Text("1× (as on screen)").tag(1)
@@ -589,7 +693,9 @@ private struct AdvancedSettings: View {
         Form {
             ClaudeCodeSection()
             Section("Conversations") {
-                Toggle("Summarize full conversations", isOn: $autoCompact)
+                Toggle(isOn: $autoCompact) {
+                    SettingLabel("Summarize full conversations", "Keeps long chats going by condensing older messages.")
+                }
                 if autoCompact {
                     Picker("Summarize when", selection: $autoCompactAt) {
                         Text("70% full").tag(0.7)
@@ -601,7 +707,7 @@ private struct AdvancedSettings: View {
                     Text("None").tag(0)
                     ForEach(Array(stride(from: 2, through: 30, by: 2)), id: \.self) { Text("\($0) messages").tag($0) }
                 } label: {
-                    Text("Chat history for new conversations")
+                    SettingLabel("Chat history for new conversations", "Recent messages Claude sees when starting a new chat.")
                 }
             }
             Section("Network") {

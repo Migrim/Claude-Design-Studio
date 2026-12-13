@@ -4,13 +4,18 @@ import SwiftUI
 
 /// How a real Three.js object is drawn in the preview. Only the preview: the design and its exports stay as they are.
 enum ThreeView: String, CaseIterable {
-    case material, wire, clay, normals
+    case material, wireShaded, wire, clay, chrome, xray, uv, depth, normals
 
     var label: String {
         switch self {
         case .material: "Material"
+        case .wireShaded: "Shaded Wire"
         case .wire: "Wireframe"
         case .clay: "Clay"
+        case .chrome: "Chrome"
+        case .xray: "X-Ray"
+        case .uv: "UV Check"
+        case .depth: "Depth"
         case .normals: "Normals"
         }
     }
@@ -18,9 +23,45 @@ enum ThreeView: String, CaseIterable {
     var symbol: String {
         switch self {
         case .material: "cube.fill"
+        case .wireShaded: "grid"
         case .wire: "cube.transparent"
         case .clay: "cube"
+        case .chrome: "circle.lefthalf.filled"
+        case .xray: "eye"
+        case .uv: "checkerboard.rectangle"
+        case .depth: "square.stack.3d.down.right"
         case .normals: "paintpalette"
+        }
+    }
+}
+
+/// The studio stage's backdrop.
+enum ThreeBackdrop: String, CaseIterable {
+    case dark, light, gradient
+    var label: String { rawValue.capitalized }
+}
+
+/// Stage and lens choices for one design's 3D preview.
+struct ThreeLook: Equatable {
+    var backdrop = ThreeBackdrop.dark
+    var grid = true
+    var shadow = true
+    var fov: Double?   // nil: the page's own lens
+}
+
+/// A camera move the preview can make: looks at the object from that side, framed to fit.
+enum ThreeCamera: String, CaseIterable {
+    case iso, front, right, back, left, top, frame
+    var label: String {
+        switch self {
+        case .iso: "Perspective"; case .front: "Front"; case .right: "Right"; case .back: "Back"
+        case .left: "Left"; case .top: "Top"; case .frame: "Fit"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .iso: "cube"; case .front: "square.fill.on.square"; case .right: "arrow.right.square"; case .back: "arrow.uturn.backward.square"
+        case .left: "arrow.left.square"; case .top: "arrow.up.square"; case .frame: "arrow.up.left.and.arrow.down.right"
         }
     }
 }
@@ -67,6 +108,34 @@ struct ThreeScene {
     var animated = false
     var length = 5.0
     var seek: Double?
+    var rig = ThreeRig()
+}
+
+/// What the preview reports about the model's animation clips and skeleton.
+struct ThreeRig: Equatable {
+    struct Clip: Identifiable, Equatable { var id: String, name: String, duration: Double }
+    struct Bone: Identifiable, Equatable { var id: String, name: String, depth: Int }
+    var clips: [Clip] = []
+    var bones: [Bone] = []
+    var rigged = false      // the preview's own spine rig is on the model
+    var keys: [Double] = []
+    var playing = false
+}
+
+/// The user's choices for clips, skeleton, poses and keyframes (one set per design while the app runs).
+struct ThreeRigUI: Equatable {
+    var clip: String?                       // nil: the page's own animation
+    var speed = 1.0
+    var showBones = false
+    var bone: String?
+    var pose: [String: [Double]] = [:]      // bone → degrees around x, y, z
+    var keyTime = 0.0
+    var length = 2.0
+    var cmd = ("", 0.0, 0)                  // one-shot: name, time, counter
+    static func == (a: ThreeRigUI, b: ThreeRigUI) -> Bool {
+        a.clip == b.clip && a.speed == b.speed && a.showBones == b.showBones && a.bone == b.bone && a.pose == b.pose
+            && a.keyTime == b.keyTime && a.length == b.length && a.cmd.0 == b.cmd.0 && a.cmd.2 == b.cmd.2
+    }
 }
 
 extension AppModel {
@@ -84,6 +153,17 @@ extension AppModel {
             }
             if parts.map(\.id) != three.parts.map(\.id) { three.hidden = []; three.solo = nil; three.picked = [] }
             three.parts = parts
+        case "rig":
+            let clips = (d["clips"] as? [[String: Any]] ?? []).map {
+                ThreeRig.Clip(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "Clip", duration: ($0["duration"] as? NSNumber)?.doubleValue ?? 0)
+            }
+            let bones = (d["bones"] as? [[String: Any]] ?? []).map {
+                ThreeRig.Bone(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "Bone", depth: ($0["depth"] as? NSNumber)?.intValue ?? 0)
+            }
+            let rig = ThreeRig(clips: clips, bones: bones, rigged: d["rigged"] as? Bool ?? false,
+                               keys: (d["keys"] as? [NSNumber])?.map(\.doubleValue) ?? [], playing: d["playing"] as? Bool ?? false)
+            if three.rig != rig { three.rig = rig }
+            if !bones.contains(where: { $0.id == threeRigUI.bone }) && threeRigUI.bone != nil { threeRigUI.bone = nil }
         case "time":
             // The clock ticks apart from `three`, so only the timeline redraws with it.
             let animated = d["animated"] as? Bool ?? false, length = max(1, f("length"))
@@ -153,10 +233,14 @@ extension AppModel {
         let picking = !(editingText || measuring || isEditMode || pickingExport && inspecting)
         let pins: [[String: Any]] = commentPins.filter { $0.selector.hasPrefix("3d:") }
             .map { ["id": $0.id, "n": $0.n, "part": String($0.selector.dropFirst(3)), "text": $0.text, "active": $0.active] }
+        let ui = threeRigUI
         let moves = currentVersion.flatMap { movedParts[pageKey($0)] }
         return (moves.map { "window.__ds3dMoves && window.__ds3dMoves(\($0));" } ?? "")
             + "window.__ds3dParts && window.__ds3dParts(\(json(Array(three.hidden).sorted())), \(json(three.solo as Any? ?? NSNull())), \(json(picked)), \(picking), \(movable));"
             + "window.__ds3dPins && window.__ds3dPins(\(json(pins)));"
+            + "window.__ds3dLook && window.__ds3dLook(\(json(["backdrop": threeLook.backdrop.rawValue, "grid": threeLook.grid, "shadow": threeLook.shadow]))); "
+            + "window.__ds3dCam && window.__ds3dCam(\(threeLook.fov.map { "\($0)" } ?? "null"), \(json(threeCameraCmd.0.rawValue)), \(threeCameraCmd.1));"
+            + "window.__ds3dRig && window.__ds3dRig(\(json(["clip": ui.clip as Any? ?? NSNull(), "speed": ui.speed, "show": ui.showBones, "bone": ui.bone as Any? ?? NSNull(), "pose": ui.pose, "cmd": ui.cmd.0, "t": ui.cmd.1, "len": ui.length, "n": ui.cmd.2])));"
             + "window.__ds3dTime && window.__ds3dTime(\(threeLength.map { "\($0)" } ?? "null"), \(three.seek.map { "\($0)" } ?? "null"));"
     }
 }
@@ -199,6 +283,8 @@ struct ThreeMenu: View {
     @Environment(AppModel.self) private var model
     @State private var open = false
     @State private var showsParts = false
+    @State private var showsCamera = false
+    @State private var showsRig = false
 
     var body: some View {
         @Bindable var model = model
@@ -226,12 +312,12 @@ struct ThreeMenu: View {
         .help("3D view")
         .accessibilityLabel("3D view")
         .popover(isPresented: $open, arrowEdge: .bottom) {
-            Group { if showsParts { parts } else { content } }
+            Group { if showsParts { parts } else if showsCamera { camera } else if showsRig { rigPage } else { content } }
                 .font(.system(size: 13))
                 .padding(8)
-                .frame(width: showsParts ? 270 : 220)
+                .frame(width: showsParts ? 270 : 264)
         }
-        .onChange(of: open) { _, o in if o { showsParts = false } }
+        .onChange(of: open) { _, o in if o { showsParts = false; showsCamera = false; showsRig = false } }
     }
 
     private var parts: some View {
@@ -287,15 +373,18 @@ struct ThreeMenu: View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: 2) {
             header("View")
-            ForEach(ThreeView.allCases, id: \.self) { v in
-                Button { model.threeView = v } label: {
-                    row(v.symbol, v.label) {
-                        if model.threeView == v { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.appAccent) }
-                    }
-                }
-                .buttonStyle(.plain)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                ForEach(ThreeView.allCases, id: \.self) { v in viewTile(v) }
             }
-            toggle("grid", "Studio look", $model.threeStage)
+            .padding(.horizontal, 4).padding(.bottom, 2)
+            Button { showsRig = true } label: {
+                row("figure.walk.motion", "Animation & Rig") { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary) }
+            }
+            .buttonStyle(.plain)
+            Button { showsCamera = true } label: {
+                row("camera.aperture", "Camera & Stage") { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary) }
+            }
+            .buttonStyle(.plain)
             Divider().padding(.vertical, 4)
             header("Playback")
             toggle("rotate.3d", "Rotate", $model.threeSpin)
@@ -333,6 +422,220 @@ struct ThreeMenu: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(model.exporting != nil)
+            }
+        }
+    }
+
+    /// Animation clips, the skeleton, bone poses and keyframes.
+    private var rigPage: some View {
+        @Bindable var model = model
+        let rig = model.three.rig, ui = model.threeRigUI
+        func set(_ edit: (inout ThreeRigUI) -> Void) { var u = model.threeRigUI; edit(&u); model.threeRigUI = u }
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Button { showsRig = false } label: { Label("Animation & Rig", systemImage: "chevron.left").fontWeight(.semibold) }
+                        .buttonStyle(.plain)
+                    Spacer()
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+
+                header("Animation")
+                clipRow("Page's own", on: ui.clip == nil && !rig.playing) { set { $0.clip = nil }; model.threeRig("stop") }
+                ForEach(rig.clips) { c in
+                    clipRow(c.name, detail: String(format: "%.1fs", c.duration), on: ui.clip == c.id && !rig.playing) {
+                        set { $0.clip = c.id }; model.threeRig("stop"); model.playThree(true)
+                    }
+                }
+                if rig.clips.isEmpty {
+                    Text("This model has no animation clips.").font(.system(size: 12)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                }
+                row("speedometer", "Speed") {
+                    Picker("Speed", selection: Binding(get: { ui.speed }, set: { v in set { $0.speed = v } })) {
+                        ForEach([0.25, 0.5, 1.0, 1.5, 2.0], id: \.self) { Text($0 == 1 ? "1×" : "\($0.formatted())×").tag($0) }
+                    }
+                    .labelsHidden().fixedSize()
+                }
+
+                Divider().padding(.vertical, 4)
+                header("Skeleton")
+                if rig.bones.isEmpty {
+                    Text("This model has no bones. Add a simple spine rig to bend and animate it.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                    Button { model.threeRig("rig") } label: { row("figure.arms.open", "Add Spine Rig") { EmptyView() } }
+                        .buttonStyle(.plain)
+                } else {
+                    toggle("point.3.connected.trianglepath.dotted", "Show bones", Binding(get: { ui.showBones }, set: { v in set { $0.showBones = v } }))
+                    if rig.rigged {
+                        Button { model.threeRig("unrig") } label: { row("trash", "Remove Rig") { EmptyView() } }.buttonStyle(.plain)
+                    }
+                    ScrollView {
+                        LazyVStack(spacing: 0) { ForEach(rig.bones) { b in boneRow(b, ui: ui, set: set) } }
+                    }
+                    .frame(height: min(CGFloat(rig.bones.count) * 24, 150))
+                    if let id = ui.bone, rig.bones.contains(where: { $0.id == id }) {
+                        let d = ui.pose[id] ?? [0, 0, 0]
+                        VStack(spacing: 2) {
+                            ForEach(0..<3, id: \.self) { k in
+                                HStack(spacing: 8) {
+                                    Text(["X", "Y", "Z"][k]).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).frame(width: 12)
+                                    Slider(value: Binding(get: { d[k] }, set: { v in
+                                        set { var p = $0.pose[id] ?? [0, 0, 0]; p[k] = v.rounded(); $0.pose[id] = p }
+                                    }), in: -120...120).controlSize(.small)
+                                    Text("\(Int(d[k]))°").font(.system(size: 11)).monospacedDigit().frame(width: 36, alignment: .trailing)
+                                }
+                            }
+                            HStack {
+                                Spacer()
+                                Button("Reset pose") { set { $0.pose = [:] } }.buttonStyle(.link).font(.system(size: 12))
+                            }
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                    }
+
+                    Divider().padding(.vertical, 4)
+                    header("Keyframes")
+                    VStack(spacing: 2) {
+                        HStack {
+                            Text("Time").foregroundStyle(.secondary)
+                            Spacer()
+                            Text(String(format: "%.1fs of %.0fs", ui.keyTime, ui.length)).monospacedDigit()
+                        }
+                        Slider(value: Binding(get: { ui.keyTime }, set: { v in set { $0.keyTime = (v * 10).rounded() / 10 } }), in: 0...ui.length)
+                            .controlSize(.small)
+                        if !rig.keys.isEmpty {
+                            Text("Keys at " + rig.keys.map { String(format: "%.1f", $0) }.joined(separator: ", ") + " s")
+                                .font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    Button { model.threeRig("key", at: ui.keyTime) } label: { row("plus.diamond", "Add Key at This Time") { EmptyView() } }
+                        .buttonStyle(.plain)
+                    HStack(spacing: 6) {
+                        Button { rig.playing ? model.threeRig("stop") : model.threeRig("play") } label: {
+                            Label(rig.playing ? "Stop" : "Play", systemImage: rig.playing ? "stop.fill" : "play.fill").frame(maxWidth: .infinity)
+                        }
+                        .disabled(!rig.playing && rig.keys.count < 2)
+                        Button { model.threeRig("clear") } label: { Label("Clear Keys", systemImage: "xmark").frame(maxWidth: .infinity) }
+                            .disabled(rig.keys.isEmpty)
+                    }
+                    .controlSize(.regular)
+                    .padding(.horizontal, 8).padding(.top, 4)
+                    Text("Pose the bones, add a key, move the time and pose again. Needs two keys to play.")
+                        .font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 8).padding(.top, 2)
+                }
+            }
+        }
+        .frame(maxHeight: 480)
+    }
+
+    private func clipRow(_ title: String, detail: String = "", on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            row(on ? "largecircle.fill.circle" : "circle", title) {
+                if !detail.isEmpty { Text(detail).font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary) }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func boneRow(_ b: ThreeRig.Bone, ui: ThreeRigUI, set: @escaping ((inout ThreeRigUI) -> Void) -> Void) -> some View {
+        let picked = ui.bone == b.id, posed = (ui.pose[b.id] ?? [0, 0, 0]).contains { $0 != 0 }
+        return Button { set { $0.bone = picked ? nil : b.id } } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(posed ? Color.appAccent : Color.secondary.opacity(0.6))
+                Text(b.name).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(picked ? Color.appAccent : Color.primary)
+                Spacer()
+            }
+            .padding(.leading, 8 + CGFloat(min(b.depth, 8)) * 10).padding(.trailing, 8)
+            .frame(height: 24).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(picked ? Color.appAccent.opacity(0.14) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func viewTile(_ v: ThreeView) -> some View {
+        let on = model.threeView == v
+        return Button { withAnimation(.easeOut(duration: 0.15)) { model.threeView = v } } label: {
+            VStack(spacing: 5) {
+                Image(systemName: v.symbol).font(.system(size: 17)).frame(height: 20)
+                    .foregroundStyle(on ? Color.appAccent : Color.primary.opacity(0.75))
+                Text(v.label).font(.system(size: 10.5, weight: on ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.8)
+                    .foregroundStyle(on ? Color.primary : Color.secondary)
+            }
+            .frame(maxWidth: .infinity).frame(height: 52)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(on ? Color.appAccent.opacity(0.14) : Color.primary.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(on ? Color.appAccent.opacity(0.55) : .clear, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(v.label).accessibilityLabel(v.label)
+    }
+
+    /// Camera moves, lens and the studio stage.
+    private var camera: some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Button { showsCamera = false } label: { Label("Camera & Stage", systemImage: "chevron.left").fontWeight(.semibold) }
+                    .buttonStyle(.plain)
+                Spacer()
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            header("Look from")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                ForEach(ThreeCamera.allCases.filter { $0 != .frame }, id: \.self) { c in
+                    Button { model.moveThreeCamera(c) } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: c.symbol).font(.system(size: 15)).frame(height: 18)
+                            Text(c.label).font(.system(size: 10.5)).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .foregroundStyle(.primary.opacity(0.8))
+                        .frame(maxWidth: .infinity).frame(height: 46)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.05)))
+                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(c == .frame ? "Frame the whole object" : "View from the \(c.label.lowercased())")
+                    .accessibilityLabel(c.label)
+                }
+            }
+            .padding(.horizontal, 4).padding(.bottom, 2)
+            Button { model.moveThreeCamera(.frame) } label: {
+                row("arrow.up.left.and.arrow.down.right", "Fit Object in View") { EmptyView() }
+            }
+            .buttonStyle(.plain)
+            Divider().padding(.vertical, 4)
+            header("Lens")
+            VStack(spacing: 2) {
+                HStack {
+                    Text("Field of view").foregroundStyle(.secondary)
+                    Spacer()
+                    if model.threeLook.fov != nil {
+                        Button("Reset") { model.threeLook.fov = nil }.buttonStyle(.link)
+                    }
+                    Text(model.threeLook.fov.map { "\(Int($0))°" } ?? "Page").monospacedDigit()
+                        .frame(minWidth: 38, alignment: .trailing)
+                }
+                Slider(value: Binding(get: { model.threeLook.fov ?? 50 }, set: { model.threeLook.fov = $0.rounded() }), in: 15...85)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 2)
+            Divider().padding(.vertical, 4)
+            header("Stage")
+            toggle("grid", "Studio look", $model.threeStage)
+            if model.threeStage {
+                Picker("Backdrop", selection: $model.threeLook.backdrop) {
+                    ForEach(ThreeBackdrop.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                toggle("squareshape.split.2x2", "Floor grid", $model.threeLook.grid)
+                toggle("circle.dotted", "Soft shadow", $model.threeLook.shadow)
             }
         }
     }
@@ -413,7 +716,7 @@ enum ThreeMoves {
 /// Watches the page's Three.js renderers, reports when a real object is on screen, and swaps materials while drawing.
 let threeViewJS = """
 (() => {
-  let mode = 'material', mats = null, T = null, loading = null, found = false;
+  let mode = 'material', mats = null, overlay = null, T = null, loading = null, found = false;
   const renderers = new Map();   // renderer → last [scene, camera] drawn to the screen
   const flat = (o) => /Plane/.test(o.geometry && o.geometry.type);
 
@@ -499,7 +802,7 @@ let threeViewJS = """
   let shown = null, origin = null, chosen = null, moving = false, ticks = 0, pose = '', sentTime = '';
   const loop = () => chosen || Number(window.ds3d?.duration) || 5;
   setInterval(() => {
-    if (!found || !shown) return;
+    if (!found || !shown || document.hidden) return;
     if (origin === null) origin = performance.now();
     if (!moving && heldAt === null && ticks++ % 5 === 0) {
       let n = 0, sig = '';
@@ -523,6 +826,39 @@ let threeViewJS = """
     if (seek === null || origin === null) return;
     const len = loop(), cycle = Math.floor((performance.now() - origin) / 1000 / len);
     heldAt = origin + (cycle * len + seek) * 1000;
+  };
+
+  // Size of the whole object, kept for a second so drawing every frame stays cheap.
+  const extents = new WeakMap();
+  const extent = (scene) => {
+    const now = realNow(), e = extents.get(scene);
+    if (e && now - e.at < 1000) return e.v;
+    const unmove = window.__dsMoves?.apply(scene);
+    const b = bounds(scene);
+    unmove?.();
+    const v = b && { centre: new T.Vector3().fromArray(b.centre), radius: Math.max(Math.hypot(...b.size) / 2, 0.001) };
+    extents.set(scene, { at: now, v });
+    return v;
+  };
+
+  // Camera: a lens override (drawn only, like the other preview changes) and one-shot moves to a side of the object.
+  let camFov = null, camN = 0, camCmd = null;
+  window.__ds3dCam = (fov, cmd, n) => {
+    if (fov !== camFov) { camFov = fov; redraw(); }
+    if (n === camN) return;
+    camN = n; camCmd = cmd; if (!T) load(); redraw();
+  };
+  const sides = { iso: [1, 0.7, 1], front: [0, 0, 1], back: [0, 0, -1], right: [1, 0, 0], left: [-1, 0, 0], top: [0, 1, 0.0001], frame: null };
+  const moveCamera = (scene, camera, cmd) => {
+    const b = extent(scene);
+    if (!b || !camera.isPerspectiveCamera) return;
+    const dir = sides[cmd] ? new T.Vector3(...sides[cmd]).normalize() : camera.position.clone().sub(b.centre).normalize();
+    const fov = (camFov ?? camera.fov) * Math.PI / 180, dist = b.radius / Math.sin(Math.min(fov / 2, 1.2)) * 1.15;
+    offset = null;
+    camera.position.copy(b.centre).addScaledVector(dir, dist);
+    camera.lookAt(b.centre);
+    camera.updateMatrixWorld(true);
+    held.set(camera, { q: camera.quaternion.clone(), p: camera.position.clone() });   // so a still camera keeps it
   };
 
   // Hidden and picked parts, and picking by clicking the object (a drag still turns it).
@@ -696,15 +1032,43 @@ let threeViewJS = """
     renderers.forEach((last, r) => { if (last) r.render(last[0], last[1]); });
     window.dispatchEvent(new Event('resize'));   // for pages that only draw when something changes
   };
-  const load = () => T ? Promise.resolve() : loading || (loading = (async () => {
+  const load = (quiet) => T ? Promise.resolve() : loading || (loading = (async () => {
     try {
       try { T = await import('three'); }
-      catch (e) { T = await import('https://esm.sh/three@0.' + parseInt(window.__THREE__) + '.0'); }
+      catch (e) { if (quiet) throw e; T = await import('https://esm.sh/three@0.' + parseInt(window.__THREE__) + '.0'); }
+      // Matcaps (a lit sphere painted on a canvas) need no lights, so they work on any scene.
+      const matcap = (stops) => {
+        const c = document.createElement('canvas'); c.width = c.height = 128;
+        const g = c.getContext('2d'), grad = g.createRadialGradient(48, 40, 6, 64, 64, 64);
+        stops.forEach(([o, col]) => grad.addColorStop(o, col));
+        g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+        const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace; return t;
+      };
+      const checker = () => {
+        const c = document.createElement('canvas'); c.width = c.height = 128;
+        const g = c.getContext('2d');
+        for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { g.fillStyle = (x + y) % 2 ? '#f2f2f2' : '#3a3f4b'; g.fillRect(x * 16, y * 16, 16, 16); }
+        const t = new T.CanvasTexture(c); t.wrapS = t.wrapT = T.RepeatWrapping; t.colorSpace = T.SRGBColorSpace; t.anisotropy = 4; return t;
+      };
       mats = {
         wire: new T.MeshBasicMaterial({ color: 0x8b7cf6, wireframe: true }),
         clay: new T.MeshMatcapMaterial({ color: 0xcfcac4, side: T.DoubleSide }),
+        chrome: new T.MeshMatcapMaterial({ side: T.DoubleSide, matcap: matcap([[0, '#ffffff'], [0.25, '#cfd8e3'], [0.55, '#5b6675'], [0.8, '#1b2028'], [1, '#8a97a8']]) }),
+        xray: new T.MeshBasicMaterial({ color: 0x7cc4ff, transparent: true, opacity: 0.2, depthWrite: false, blending: T.AdditiveBlending, side: T.DoubleSide }),
+        uv: new T.MeshBasicMaterial({ map: checker(), side: T.DoubleSide }),
+        depth: new T.ShaderMaterial({
+          side: T.DoubleSide, uniforms: { near: { value: 0.1 }, far: { value: 10 } },
+          vertexShader: ['varying float d;', 'void main() {', 'vec4 p = vec4(position, 1.0);', '#ifdef USE_INSTANCING', 'p = instanceMatrix * p;', '#endif',
+            'vec4 mv = modelViewMatrix * p;', 'd = -mv.z;', 'gl_Position = projectionMatrix * mv;', '}'].join(String.fromCharCode(10)),
+          fragmentShader: 'uniform float near; uniform float far; varying float d; void main() {'
+            + ' float t = clamp((d - near) / max(far - near, 0.0001), 0.0, 1.0);'
+            + ' gl_FragColor = vec4(mix(vec3(1.0, 0.95, 0.82), vec3(0.05, 0.09, 0.22), t), 1.0); }'
+        }),
         normals: new T.MeshNormalMaterial({ side: T.DoubleSide })
       };
+      overlay = new T.MeshBasicMaterial({ color: 0x8b7cf6, wireframe: true, transparent: true, opacity: 0.6, depthWrite: false,
+                                          polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+      patchMixer();
       redraw();
     } catch (e) {} finally { loading = null; }
   })());
@@ -716,15 +1080,29 @@ let threeViewJS = """
 
   // Studio stage: the same backdrop, floor grid and lighting for every object, like a modelling viewport.
   // Swapped in only while drawing, so the page's own scene is left as it was.
-  let stage = false, building = false, css = null;
-  const rigs = new WeakMap(), floors = new WeakMap();
+  let stage = false, building = false, css = null, look = { backdrop: 'dark', grid: true, shadow: true }, lookKey = '';
+  const rigs = new WeakMap(), backs = {}, solids = new WeakMap();
+  let floors = new WeakMap();
+  const page = () => look.backdrop === 'light' ? '#d9d9d9' : look.backdrop === 'gradient' ? 'linear-gradient(#5d6270, #23252b)' : '#3d3d3d';
+  const backFor = () => backs[look.backdrop] || (backs[look.backdrop] = look.backdrop === 'light' ? new T.Color(0xd9d9d9)
+    : look.backdrop === 'gradient' ? (() => {
+        const c = document.createElement('canvas'); c.width = 2; c.height = 256;
+        const g = c.getContext('2d'), grad = g.createLinearGradient(0, 0, 0, 256);
+        grad.addColorStop(0, '#5d6270'); grad.addColorStop(1, '#23252b');
+        g.fillStyle = grad; g.fillRect(0, 0, 2, 256);
+        const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace; return t;
+      })() : new T.Color(0x3d3d3d));
   const paint = () => {
     const want = stage && found;
-    if (want && !css) {
-      css = document.createElement('style');
-      css.textContent = 'html,body{background:#3d3d3d !important}';
-      document.documentElement.appendChild(css);
-    } else if (!want && css) { css.remove(); css = null; }
+    if (want && !css) { css = document.createElement('style'); document.documentElement.appendChild(css); }
+    if (want) css.textContent = 'html,body{background:' + page() + ' !important}';
+    else if (css) { css.remove(); css = null; }
+  };
+  window.__ds3dLook = (o) => {
+    const key = JSON.stringify(o);
+    if (key === lookKey) return;
+    lookKey = key; look = { ...look, ...o }; floors = new WeakMap(); paint();
+    if (stage && !T) load(); else redraw();
   };
   window.__ds3dStage = (on) => {
     if (on === stage) return;
@@ -749,7 +1127,7 @@ let threeViewJS = """
     const key = new T.DirectionalLight(0xffffff, 1.6); key.position.set(4, 6, 5);
     const fill = new T.DirectionalLight(0xffffff, 0.5); fill.position.set(-5, 1, 2);
     lights.add(key, fill);
-    g = { env, lights, back: new T.Color(0x3d3d3d) };
+    g = { env, lights };
     rigs.set(r, g);
     return g;
   };
@@ -763,14 +1141,26 @@ let threeViewJS = """
     const radius = box.getSize(new T.Vector3()).length() / 2 || 1;
     const cell = Math.pow(10, Math.floor(Math.log10(radius))), half = cell * 20;
     g = new T.Group();
-    const lines = new T.GridHelper(half * 2, 40, 0x545454, 0x545454);
+    const tone = look.backdrop === 'light' ? 0xb4b4b4 : look.backdrop === 'gradient' ? 0x4a4e58 : 0x545454;
+    const lines = new T.GridHelper(half * 2, 40, tone, tone);
     lines.material.toneMapped = false;
+    const rad = document.createElement('canvas'); rad.width = rad.height = 128;
+    const rg = rad.getContext('2d'), rgrad = rg.createRadialGradient(64, 64, 4, 64, 64, 64);
+    rgrad.addColorStop(0, 'rgba(0,0,0,0.6)'); rgrad.addColorStop(0.55, 'rgba(0,0,0,0.22)'); rgrad.addColorStop(1, 'rgba(0,0,0,0)');
+    rg.fillStyle = rgrad; rg.fillRect(0, 0, 128, 128);
+    const blobTex = new T.CanvasTexture(rad); blobTex.colorSpace = T.SRGBColorSpace;
+    const blob = new T.Mesh(new T.PlaneGeometry(radius * 3, radius * 3),
+                            new T.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false, toneMapped: false }));
+    blob.rotation.x = -Math.PI / 2; blob.position.set((box.min.x + box.max.x) / 2, radius * 0.004, (box.min.z + box.max.z) / 2);
+    blob.visible = look.shadow;
+    lines.visible = look.grid;
     const axis = (color, x, z) => {
       const l = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(-x, 0, -z), new T.Vector3(x, 0, z)]),
                            new T.LineBasicMaterial({ color, toneMapped: false }));
       l.position.y = radius * 0.002; return l;
     };
-    g.add(lines, axis(0x9a4a56, half, 0), axis(0x5f8a35, 0, half));   // X red, depth green
+    g.add(lines, blob);
+    if (look.grid) g.add(axis(0x9a4a56, half, 0), axis(0x5f8a35, 0, half));   // X red, depth green
     g.position.y = box.min.y - radius * 0.12;
     floors.set(scene, g);
     return g;
@@ -784,7 +1174,7 @@ let threeViewJS = """
     scene.traverseVisible(o => { if (o.isLight || (o.isMesh && o.userData.dsExport === false)) hidden.push(o); });
     hidden.forEach(o => o.visible = false);
     scene.add(g.lights, ground);
-    scene.background = g.back; scene.environment = g.env; scene.fog = null;
+    scene.background = backFor(); scene.environment = g.env; scene.fog = null;
     if (was.strength !== undefined) scene.environmentIntensity = 1;
     r.toneMapping = T.AgXToneMapping || T.ACESFilmicToneMapping; r.toneMappingExposure = 1.15;
     return () => {
@@ -849,6 +1239,174 @@ let threeViewJS = """
     scene.children.forEach(o => { if (o !== camera) keep(o, false, false); });   // deeper parts belong to the animation
   };
 
+
+  // Rigging: the page's animation clips, its skeleton, a simple spine auto-rig for static models, bone poses and
+  // keyframed animations. Like the other preview tools it only changes what is drawn here, not the design's code.
+  const mixers = new Set(), speeds = new WeakMap(), rests = new WeakMap(), skeletons = new WeakMap();
+  let rigState = { clip: null, speed: 1, show: false, bone: null, pose: {} }, rigN = 0, rigKey = '', rigSent = '', rigPoseKey = '';
+  let custom = null, rigKeys = [], autoRigged = null, lastCustom = 0, marker = null;
+  const enforce = (m) => {
+    if (m.__mine) return;
+    if (!speeds.has(m)) speeds.set(m, m.timeScale);
+    m.timeScale = speeds.get(m) * rigState.speed;
+    const mine = !!(custom && custom.playing), want = !mine && rigState.clip;
+    (m._actions || []).forEach(a => {
+      if (!mine && !want) { if (a.__ds0) { a.__ds0 = false; a.setEffectiveWeight(1); } return; }
+      const on = !mine && a._clip.uuid === want;
+      if (!on) { a.__ds0 = true; a.setEffectiveWeight(0); }
+      else { a.__ds0 = false; a.enabled = true; a.setEffectiveWeight(1); if (!a.isRunning()) a.play(); }
+    });
+  };
+  const patchMixer = () => {
+    const P = T && T.AnimationMixer && T.AnimationMixer.prototype;
+    if (!P || P.__ds) return;
+    const update = P.update;
+    P.update = function (dt) { mixers.add(this); enforce(this); return update.call(this, dt); };
+    P.__ds = true;
+  };
+  const skinnedIn = (scene) => { const out = []; scene.traverse(o => { if (o.isSkinnedMesh && o.skeleton && o.userData.dsExport !== false) out.push(o); }); return out; };
+  const boneList = (scene) => {
+    const seen = new Set(), out = [];
+    skinnedIn(scene).forEach(m => m.skeleton.bones.forEach(b => { if (!seen.has(b.uuid)) { seen.add(b.uuid); out.push(b); } }));
+    return out;
+  };
+  setInterval(() => {
+    if (!found || !shown || !T || document.hidden) return;
+    const bones = boneList(shown), ids = new Set(bones.map(b => b.uuid)), clips = new Map();
+    mixers.forEach(m => { if (!m.__mine) (m._actions || []).forEach(a => clips.set(a._clip.uuid, { id: a._clip.uuid, name: a._clip.name || 'Clip', duration: +a._clip.duration.toFixed(2) })); });
+    const msg = { kind: 'rig', clips: [...clips.values()].slice(0, 40), rigged: !!autoRigged, keys: rigKeys.map(k => k.t), playing: !!(custom && custom.playing),
+      bones: bones.slice(0, 200).map(b => { let d = 0; for (let p = b.parent; p && ids.has(p.uuid); p = p.parent) d++; return { id: pathOf(b, shown), name: b.name || 'Bone', depth: d }; }) };
+    const key = JSON.stringify(msg);
+    if (key !== rigSent) { rigSent = key; post(msg); }
+  }, 800);
+
+  // A spine of bones along the object's longest side, with each vertex following its two nearest bones.
+  const autoRig = (scene) => {
+    if (autoRigged || !T) return;
+    const meshes = [];
+    scene.traverseVisible(o => {
+      if (o.isMesh && !o.isSkinnedMesh && !o.isInstancedMesh && !flat(o) && o.userData.dsExport !== false && o.geometry.attributes.position) meshes.push(o);
+    });
+    const b = bounds(scene);
+    if (!meshes.length || !b) return;
+    const c = new T.Vector3().fromArray(b.centre), size = b.size;
+    const k = size[1] >= size[0] && size[1] >= size[2] ? 1 : size[0] >= size[2] ? 0 : 2;
+    const N = 6, lo = c.getComponent(k) - size[k] / 2, step = size[k] / (N - 1);
+    const group = new T.Group(), bones = [];
+    group.name = 'Rig';
+    for (let i = 0; i < N; i++) {
+      const bone = new T.Bone();
+      bone.name = 'Spine ' + (i + 1);
+      if (i === 0) { bone.position.copy(c).setComponent(k, lo); group.add(bone); }
+      else { bone.position.set(0, 0, 0).setComponent(k, step); bones[i - 1].add(bone); }
+      bones.push(bone);
+    }
+    scene.add(group); scene.updateMatrixWorld(true);
+    const skeleton = new T.Skeleton(bones);
+    skeleton.calculateInverses();
+    const made = [], p = new T.Vector3();
+    meshes.forEach(m => {
+      const g = m.geometry.clone(), pos = g.attributes.position, idx = [], wt = [];
+      m.updateWorldMatrix(true, false);
+      for (let i = 0; i < pos.count; i++) {
+        p.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+        const t = Math.min(Math.max((p.getComponent(k) - lo) / step, 0), N - 1.0001), a = Math.floor(t), f = t - a;
+        idx.push(a, a + 1, 0, 0); wt.push(1 - f, f, 0, 0);
+      }
+      g.setAttribute('skinIndex', new T.Uint16BufferAttribute(idx, 4));
+      g.setAttribute('skinWeight', new T.Float32BufferAttribute(wt, 4));
+      const sm = new T.SkinnedMesh(g, m.material);
+      sm.name = m.name; sm.frustumCulled = false; sm.castShadow = m.castShadow; sm.receiveShadow = m.receiveShadow;
+      sm.position.copy(m.position); sm.quaternion.copy(m.quaternion); sm.scale.copy(m.scale);
+      m.parent.add(sm); sm.updateMatrixWorld(true);
+      sm.bind(skeleton, sm.matrixWorld);
+      m.visible = false; made.push([m, sm]);
+    });
+    autoRigged = { group, made };
+    redraw();
+  };
+  const unrig = () => {
+    if (!autoRigged) return;
+    autoRigged.made.forEach(([m, sm]) => { sm.parent && sm.parent.remove(sm); sm.geometry.dispose(); m.visible = true; });
+    autoRigged.group.parent && autoRigged.group.parent.remove(autoRigged.group);
+    autoRigged = null; rigKeys = []; custom = null; rigState.pose = {};
+    redraw();
+  };
+
+  // Poses: each bone turns by the given degrees from its rest pose, applied last so they win over the page's clip.
+  const poseBones = (scene) => {
+    if (!T || (custom && custom.playing)) return;
+    const eul = new T.Euler(), q = new T.Quaternion();
+    for (const id in rigState.pose) {
+      const bone = partAt(scene, id);
+      if (!bone || !bone.isBone) continue;
+      if (!rests.has(bone)) rests.set(bone, bone.quaternion.clone());
+      const d = rigState.pose[id];
+      eul.set(d[0] * Math.PI / 180, d[1] * Math.PI / 180, d[2] * Math.PI / 180);
+      bone.quaternion.copy(rests.get(bone)).multiply(q.setFromEuler(eul));
+    }
+  };
+  const addKey = (scene, t) => {
+    const q = {};
+    boneList(scene).forEach(b => q[b.uuid] = b.quaternion.toArray());
+    rigKeys = rigKeys.filter(k => Math.abs(k.t - t) > 0.04).concat([{ t, q }]).sort((a, b) => a.t - b.t);
+  };
+  const stopCustom = () => { if (custom) { custom.mixer.stopAllAction(); custom.playing = false; } redraw(); };
+  const playCustom = (scene, len) => {
+    if (!T || rigKeys.length < 2) return;
+    const bones = boneList(scene), last = rigKeys[rigKeys.length - 1].t, end = Math.max(len, last);
+    const frames = last < end - 0.01 ? rigKeys.concat([{ t: end, q: rigKeys[0].q }]) : rigKeys;
+    const tracks = bones.map(b => new T.QuaternionKeyframeTrack(b.uuid + '.quaternion', frames.map(f => f.t), frames.flatMap(f => f.q[b.uuid] || b.quaternion.toArray())));
+    if (custom) custom.mixer.stopAllAction();
+    const mixer = new T.AnimationMixer(scene);
+    mixer.__mine = true;
+    mixer.clipAction(new T.AnimationClip('Custom', end, tracks)).play();
+    custom = { mixer, playing: true };
+    lastCustom = realNow();
+  };
+  window.__ds3dRig = (o) => {
+    const key = JSON.stringify([o.clip, o.speed, o.show, o.bone, o.pose]);
+    rigState = { clip: o.clip, speed: o.speed, show: o.show, bone: o.bone, pose: o.pose || {} };
+    const fresh = o.n !== rigN;
+    if (key === rigKey && !fresh) return;
+    rigKey = key;
+    if (fresh) {
+      rigN = o.n;
+      if (o.cmd === 'rig') { if (!T) load().then(() => shown && autoRig(shown)); else if (shown) autoRig(shown); }
+      else if (o.cmd === 'unrig') unrig();
+      else if (o.cmd === 'key' && shown) addKey(shown, o.t);
+      else if (o.cmd === 'play' && shown) playCustom(shown, o.len);
+      else if (o.cmd === 'stop') stopCustom();
+      else if (o.cmd === 'clear') { stopCustom(); rigKeys = []; }
+    }
+    redraw();
+  };
+  // Skeleton overlay: lines through every bone, and a dot on the chosen one, drawn over everything.
+  const rigOverlay = (scene) => {
+    const added = [];
+    if (!T || (!rigState.show && !rigState.bone)) return added;
+    if (rigState.show) skinnedIn(scene).forEach(m => {
+      const root = m.skeleton.bones.find(b => !b.parent || !b.parent.isBone);
+      if (!root) return;
+      let h = skeletons.get(root);
+      if (!h) {
+        h = new T.SkeletonHelper(root);
+        h.material.depthTest = false; h.material.toneMapped = false; h.renderOrder = 999;
+        skeletons.set(root, h);
+      }
+      scene.add(h); added.push(h);
+    });
+    const bone = rigState.bone && partAt(scene, rigState.bone);
+    if (bone && bone.isBone) {
+      const e = extent(scene), r = e ? e.radius / 45 : 0.05;
+      if (!marker) marker = new T.Mesh(new T.SphereGeometry(1, 16, 12), new T.MeshBasicMaterial({ color: 0xff9f0a, depthTest: false, toneMapped: false }));
+      marker.renderOrder = 1000; marker.scale.setScalar(r);
+      marker.position.setFromMatrixPosition(bone.matrixWorld);
+      scene.add(marker); added.push(marker);
+    }
+    return added;
+  };
+
   const hub = new EventTarget();
   hub.addEventListener('observe', (e) => {
     const r = e.detail;
@@ -858,7 +1416,7 @@ let threeViewJS = """
       if (building || !scene || !scene.isScene) return render.apply(this, arguments);
       if (!r.getRenderTarget || !r.getRenderTarget()) renderers.set(r, [scene, camera]);
       if (!found) scene.traverseVisible(o => {
-        if (!found && o.isMesh && !flat(o)) { found = true; window.webkit?.messageHandlers?.lds3d?.postMessage(true); paint(); }
+        if (!found && o.isMesh && !flat(o)) { found = true; window.webkit?.messageHandlers?.lds3d?.postMessage(true); paint(); load(true); }
       });
       still(scene, camera);
       const onScreen = !(r.getRenderTarget && r.getRenderTarget());
@@ -871,29 +1429,52 @@ let threeViewJS = """
         const id = pathOf(o, scene);
         if (hiddenParts.some(x => within(id, x)) || (solo !== null && !within(id, solo))) { unseen.push([o, o.layers.mask]); o.layers.mask = 0; }
       });
-      const outlines = [];
+      if (custom && custom.playing && onScreen) {
+        const now = realNow();
+        if (now !== lastCustom) { custom.mixer.update(Math.min((now - lastCustom) / 1000, 0.1)); lastCustom = now; }
+      } else if (onScreen) poseBones(scene);
+      const outlines = onScreen ? rigOverlay(scene) : [];
       if (T && onScreen) picked.forEach(id => {
         const target = partAt(scene, id);
         if (!target) return;
         const outline = new T.Box3Helper(new T.Box3().setFromObject(target), 0x8b7cf6);
-        outline.material.depthTest = false; outline.material.toneMapped = false;
+        outline.material.depthTest = false; outline.material.toneMapped = false; outline.__tmp = true;
         outlines.push(outline);
       });
       outlines.forEach(o => scene.add(o));
       const rep = mats && mats[mode], swapped = [];
+      if (rep && mode === 'depth' && camera && T) {
+        const b = extent(scene);
+        if (b) { const d = camera.position.distanceTo(b.centre); rep.uniforms.near.value = Math.max(d - b.radius, 0.001); rep.uniforms.far.value = d + b.radius; }
+      }
       if (rep) scene.traverseVisible(o => {
         if (o.isMesh && !(flat(o) && [].concat(o.material).some(m => m.isShaderMaterial))) { swapped.push([o, o.material]); o.material = rep; }
       });
-      let moved = null, undress = null;
+      let moved = null, undress = null, lens = null;
       if (camera && camera.fov !== 90) {
+        if (camCmd && T && onScreen) { try { moveCamera(scene, camera, camCmd); } catch (e) {} camCmd = null; }
+        if (camFov !== null && camera.isPerspectiveCamera && camera.fov !== camFov) {
+          lens = camera.fov; camera.fov = camFov; camera.updateProjectionMatrix();
+        }
         let solid = false;
-        if (stage && T) scene.traverseVisible(o => { if (o.isMesh && !flat(o)) solid = true; });
+        if (stage && T) {
+          const memo = solids.get(scene), now = realNow();
+          if (memo && now - memo.at < 1500) solid = memo.v;
+          else { scene.traverseVisible(o => { if (!solid && o.isMesh && !flat(o)) solid = true; }); solids.set(scene, { at: now, v: solid }); }
+        }
         if (solid) try { undress = dress(r, scene); } catch (e) {}
         view = camera;
         if (offset) { moved = offset.clone(); camera.position.add(moved); camera.updateMatrixWorld(); }
       }
       try {
         const done = render.apply(this, arguments);
+        if (mode === 'wireShaded' && overlay && onScreen) {
+          // A second pass draws the wire over the shaded object, pulled slightly towards the camera.
+          const auto = r.autoClear, back = scene.background, env = scene.environment, fog = scene.fog, over = scene.overrideMaterial;
+          r.autoClear = false; scene.background = null; scene.environment = null; scene.fog = null; scene.overrideMaterial = overlay;
+          try { render.apply(this, arguments); }
+          finally { r.autoClear = auto; scene.background = back; scene.environment = env; scene.fog = fog; scene.overrideMaterial = over; }
+        }
         if (onScreen && pins.length && camera && camera.fov !== 90) placePins(r, scene, camera);
         if (onScreen && movable && picked.length && camera && camera.fov !== 90) draw(r, scene, camera);
         return done;
@@ -901,9 +1482,10 @@ let threeViewJS = """
       finally {
         swapped.forEach(([o, m]) => o.material = m);
         if (moved) camera.position.sub(moved);
+        if (lens !== null) { camera.fov = lens; camera.updateProjectionMatrix(); }
         if (undress) undress();
         unseen.forEach(([o, mask]) => o.layers.mask = mask);
-        outlines.forEach(o => { scene.remove(o); o.geometry.dispose(); o.material.dispose(); });
+        outlines.forEach(o => { scene.remove(o); if (o.__tmp) { o.geometry.dispose(); o.material.dispose(); } });
       }
     };
   });

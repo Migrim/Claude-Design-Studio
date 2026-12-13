@@ -130,19 +130,27 @@ final class AppModel {
     var leftPanel: LeftPanel = LeftPanel(rawValue: UserDefaults.standard.string(forKey: "leftPanel") ?? "") ?? .chat {
         didSet {
             UserDefaults.standard.set(leftPanel.rawValue, forKey: "leftPanel")
+            editArmed = false
             if leftPanel != .comments { commenting = false; commentDraft = nil }
             // Opening the Comments panel goes straight into comment mode (there's no separate Add button).
             else if oldValue != .comments, project?.versions.isEmpty == false, !isGeneratingHere { commenting = true }
         }
     }
 
+    /// Edit chosen with the Cursor · Comment · Edit selector: elements can be picked in the preview while the left
+    /// column stays as it is. It opens the Edit panel only once an element is clicked.
+    var editArmed = false
+    var isEditMode: Bool { (leftPanel == .edit || editArmed) && project != nil }
+
     // comments
+    /// Opening the Comments panel starts comment mode, but choosing Comment with the selector must not open it.
+    var keepPanelForComments = false
     /// Comment mode: clicking an element in the preview opens a note for it.
     var commenting = false {
         didSet {
             guard commenting, !oldValue else { return }
-            inspecting = false; measuring = false; editingText = false; if showCode { openFile = nil }
-            if leftPanel != .comments { leftPanel = .comments }
+            inspecting = false; measuring = false; editingText = false; editArmed = false; if showCode { openFile = nil }
+            if leftPanel != .comments, !keepPanelForComments { leftPanel = .comments }
         }
     }
     /// The comment highlighted in the panel and the preview.
@@ -163,6 +171,9 @@ final class AppModel {
     var changeQuote: ChangeQuote?
     /// Designs to reference in the design Home creates next.
     var pendingReferences: [String] = []
+    /// Assets to use in the design Home creates next.
+    var pendingAssetUse: AssetUse?
+    let assets = AssetStore()
     // The design on screen's run, for the views (see LiveRun).
     var codebaseNote: String? { cur.codebaseNote }
     var activityLog: [String] { cur.activityLog }
@@ -249,10 +260,14 @@ final class AppModel {
     var exports: [String: String] = [:]
     /// How far each export is (0…1); missing while it can't tell.
     var exportFractions: [String: Double] = [:]
+    /// Rough time left per export, shown only for longer ones.
+    var exportETAs: [String: String] = [:]
+    @ObservationIgnored var exportStarts: [String: Date] = [:]
     /// Designs whose progress pill was hidden: the export carries on, shown only in the sidebar.
     var hiddenExports: Set<String> = []
     @ObservationIgnored var exportTasks: [String: Task<Void, Never>] = [:]
     /// What the open design's export is doing right now (nil = nothing).
+    var exportingETA: String? { selectedID.flatMap { exportETAs[$0] } }
     var exporting: String? {
         get { selectedID.flatMap { exports[$0] } }
         set { if let id = selectedID { exports[id] = newValue } }
@@ -312,6 +327,98 @@ final class AppModel {
     }
     /// A 3D object is what's on the canvas: the view switch takes the device switch's place.
     var shows3D: Bool { has3D && currentHTML != nil && openFile == nil && !showVariations }
+    // MARK: Slow designs
+    struct PerfReport: Equatable { var fps: Double, stallMs: Double }
+    var perfReports: [String: PerfReport] = [:]
+    var perfDismissed: Set<String> = []
+    /// Designs that opened lightened, remembered between launches (the last measurement was slow).
+    private var perfLiteDesigns: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "liteDesigns") ?? [])
+    /// The lighter preview (capped frame rate, no backdrop blur) is on for this design.
+    var perfLite: Bool {
+        get { perfLiteDesigns.contains(selectedID ?? "") }
+        set {
+            if newValue { perfLiteDesigns.insert(selectedID ?? "") } else { perfLiteDesigns.remove(selectedID ?? "") }
+            UserDefaults.standard.set(Array(perfLiteDesigns), forKey: "liteDesigns")
+        }
+    }
+    /// What to tell about the open design, if it runs slowly.
+    var perfBanner: PerfReport? {
+        guard let id = selectedID, !perfDismissed.contains(id), !isGeneratingHere, currentHTML != nil, openFile == nil else { return nil }
+        return perfReports[id]
+    }
+    func handlePerf(_ d: [String: Any]) {
+        guard let id = selectedID, !isGeneratingHere, let fps = (d["fps"] as? NSNumber)?.doubleValue else { return }
+        if fps < 24 {
+            perfReports[id] = PerfReport(fps: fps, stallMs: (d["longMs"] as? NSNumber)?.doubleValue ?? 0)
+            if fps < 6 { setHeavy(id, true) }   // next time, ask before loading it
+            if fps < 15 && !perfLite && !perfDismissed.contains(id) { perfLite = true }   // very slow: lighten at once, no waiting for a click
+        } else {
+            perfReports[id] = nil
+            if heavyDesigns.contains(id) { setHeavy(id, false) }
+            if perfLite && fps >= 45 && !perfDismissed.contains(id) { perfLite = false }   // it runs well on its own now
+        }
+    }
+    /// Designs measured as barely running: their preview stays closed until they are optimized or opened on purpose.
+    private var heavyDesigns: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "heavyDesigns") ?? [])
+    private var openedAnyway: Set<String> = []
+    private func setHeavy(_ id: String, _ on: Bool) {
+        if on { heavyDesigns.insert(id) } else { heavyDesigns.remove(id) }
+        UserDefaults.standard.set(Array(heavyDesigns), forKey: "heavyDesigns")
+    }
+    /// An optimize run is working on the open design.
+    var isOptimizingHere: Bool { live?.optimizing == true }
+    /// The open design is held back (not loaded) so a heavy page can't freeze or crash the app.
+    var holdsPreview: Bool {
+        guard let id = selectedID, currentHTML != nil, openFile == nil else { return false }
+        return isOptimizingHere || (heavyDesigns.contains(id) && !openedAnyway.contains(id))
+    }
+    var isHeavyHere: Bool { heavyDesigns.contains(selectedID ?? "") }
+    func openHeavyAnyway() { if let id = selectedID { openedAnyway.insert(id) } }
+
+    /// Optimizes at once: no prompt to review, shown as its own kind of work, and the page isn't loaded meanwhile.
+    func optimize() {
+        saveDirectEdits()
+        guard let id = selectedID, project != nil, !isGenerating, currentVersion != nil else { return }
+        let fps = perfReports[id].map { Int($0.fps.rounded()) }
+        let three = has3D || project?.ownKind == .shader3D
+        let hint = fps.map { " (about \($0) frames per second in the preview)" } ?? ""
+        let what = three
+            ? "Reduce triangle and draw-call counts, merge or instance repeated meshes, cap the pixel ratio at 2, make shadows and lights cheaper (smaller shadow maps, fewer lights), drop costly post-processing, shrink textures, simplify shaders, and dispose of unused geometry and materials."
+            : "Cut expensive effects (blur, backdrop-filter, large shadows), heavy animation and per-frame work, shrink oversized images, and keep motion on the GPU."
+        generate("This design runs slowly in the preview\(hint). Optimize it now without changing how it looks or behaves. \(what) Work from the code only: do not render, screenshot or open the design while you work, it may freeze the app. Don't ask questions.",
+                 display: "Optimize: make the design run faster", images: [], kind: .optimize)
+        if live?.optimizing == true { perfDismissed.remove(id); openedAnyway.remove(id) }
+    }
+    /// After an optimize run: measure afresh, load normally.
+    private func optimizeFinished(_ id: String) {
+        setHeavy(id, false); perfReports[id] = nil; perfDismissed.remove(id); perfLiteDesigns.remove(id)
+        UserDefaults.standard.set(Array(perfLiteDesigns), forKey: "liteDesigns")
+    }
+
+    private var threeRigUIs: [String: ThreeRigUI] = [:]
+    var threeRigUI: ThreeRigUI {
+        get { threeRigUIs[selectedID ?? ""] ?? ThreeRigUI() }
+        set { threeRigUIs[selectedID ?? ""] = newValue }
+    }
+    /// A one-shot rig command for the preview: "rig", "unrig", "key", "play", "stop" or "clear".
+    func threeRig(_ name: String, at time: Double = 0) {
+        var ui = threeRigUI
+        ui.cmd = (name, time, ui.cmd.2 + 1)
+        if name == "unrig" || name == "rig" { ui.pose = [:]; ui.bone = nil }
+        threeRigUI = ui
+    }
+    private var threeLooks: [String: ThreeLook] = [:]
+    /// Backdrop, grid, shadow and lens of the 3D preview (remembered per design while the app runs).
+    var threeLook: ThreeLook {
+        get { threeLooks[selectedID ?? ""] ?? ThreeLook() }
+        set { threeLooks[selectedID ?? ""] = newValue }
+    }
+    /// The latest camera move asked for; the counter makes the same move repeatable.
+    var threeCameraCmd: (ThreeCamera, Int) = (.iso, 0)
+    func moveThreeCamera(_ c: ThreeCamera) {
+        threeSpin = false   // a turning camera would swing straight back
+        threeCameraCmd = (c, threeCameraCmd.1 + 1)
+    }
     private var threeViews: [String: ThreeView] = [:]
     var threeView: ThreeView {
         get { threeViews[selectedID ?? ""] ?? .material }
@@ -441,6 +548,12 @@ final class AppModel {
     }
 
     /// A version for a gallery card: a motion design shows one frame from the middle of its timeline.
+    /// Identifies what `thumbnailHTML` would produce without building it or loading the version from disk; nil if not known yet.
+    func thumbnailIdentity(_ v: DesignVersion, for p: Project) -> String? {
+        guard let h = v.body.knownHash else { return nil }
+        return "\(h)|\(v.renderSystemID ?? "")|\(systems.doc(v.renderSystemID)?.meta.updatedAt ?? 0)|\(p.isMotion)"
+    }
+
     func thumbnailHTML(_ v: DesignVersion, for p: Project) -> String {
         let html = render(v)
         return p.isMotion ? Motion.wrap(html, mode: .still(fraction: 0.5, seconds: nil)) : html
@@ -671,6 +784,7 @@ final class AppModel {
         editSelection = nil
         selectedID = id
         if let id { UserDefaults.standard.set(id, forKey: "lastDesignID"); device = Device(rawValue: Prefs.defaultDevice) ?? .fill }
+        editArmed = false
         printPage = 0; selection = nil; changeQuote = nil; attachments = []; attachError = nil; error = nil; inspecting = false; measuring = false; openFile = nil; codeDrafts = [:]
         currentPage = nil; previewIssues = []
         showVariations = id.map { !(runs[$0]?.variationJobs.isEmpty ?? true) } ?? false   // a design building variations shows them
@@ -679,7 +793,7 @@ final class AppModel {
         viewing = project.map { $0.versions.isEmpty ? nil : $0.versions.count - 1 } ?? nil
     }
 
-    enum Page: Equatable { case home, gallery, systems, system(String) }
+    enum Page: Equatable { case home, gallery, systems, assets, system(String) }
     var page: Page = .home
 
     func goHome() { select(nil); page = .home }
@@ -862,6 +976,7 @@ final class AppModel {
         p.type = newType
         p.preset = newType == .prototype ? newPreset?.rawValue : nil
         if !pendingReferences.isEmpty { p.references = pendingReferences; pendingReferences = [] }
+        if let use = pendingAssetUse { p.assetUse = use; pendingAssetUse = nil }
         projects.insert(p, at: 0); Store.save(p)
         nameDesign(p.id, prompt: codebase.map { "Based on the codebase \(CodebaseImporter.label($0)): " + prompt } ?? prompt)
         homeDraft = ""
@@ -1059,6 +1174,7 @@ final class AppModel {
 
     /// The run is over: the design no longer shows live state.
     private func endRun(_ run: LiveRun) {
+        if run.optimizing { optimizeFinished(run.pid) }
         if runs[run.pid] === run { runs[run.pid] = nil }
     }
 
@@ -1079,7 +1195,7 @@ final class AppModel {
     // MARK: generation
 
     /// What kind of request a generation is (decides which automatic follow-ups may run after it).
-    enum GenKind { case normal, polish, fix }
+    enum GenKind { case normal, polish, fix, optimize }
 
     /// - display: what the chat shows for the request (defaults to the prompt).
     /// - images: attachments to send instead of the composer's.
@@ -1105,6 +1221,7 @@ final class AppModel {
         if directionPlan?.projectID == p.id { directionPlan = nil }
         let pid = p.id
         let run = startRun(pid)
+        run.optimizing = kind == .optimize
 
         let deck = p.isDeck
         let slide: (index: Int, title: String?)? = deck && !p.versions.isEmpty ? (deckSlide, deckSlides[safe: deckSlide]?.title) : nil
@@ -1323,6 +1440,12 @@ final class AppModel {
         if !refs.isEmpty {
             dirs += refs.map(\.dir)
             system += "\n\n" + Prompting.referencesPrompt(refs)
+        }
+        let chosen = assets.resolve(p.assetUse)
+        if !chosen.isEmpty {
+            let staged = assets.stage(chosen, for: p.id)
+            dirs.append(staged.dir)
+            system += "\n\n" + Prompting.assetsPrompt(staged)
         }
         return (system, dirs)
     }
@@ -2075,7 +2198,12 @@ final class AppModel {
         let key = pageKey(v)
         let src = directPages[key] ?? v.html(page: currentPage)
         guard let out = TextPatch.apply(old: old, new: new, in: src) else {
-            error = "Couldn't find that text in the design's source (it may be generated by a script). Select the element and ask Claude to change it instead."
+            let message = "Couldn't find that text in the design's source (it may be generated by a script). Select the element and ask Claude to change it instead."
+            error = message
+            if let id = selectedID {
+                let page = currentPage.map { " (page \($0))" } ?? ""
+                errorFix = (id, message, "I edited text directly in the preview\(page), but it couldn't be located in the HTML source, probably because a script generates it. Change the text from:\n\n\(old)\n\nto:\n\n\(new)\n\nFind where it comes from (script, data, template) and edit that so the preview shows the new text.")
+            }
             return false
         }
         recordEdit("text \(textEditCount)")
@@ -2142,7 +2270,11 @@ final class AppModel {
 
     /// The element being edited in the Edit panel.
     var editSelection: ElementSelection? {
-        didSet { if oldValue?.selector != editSelection?.selector { editScope = nil; editState = "" } }
+        didSet {
+            if oldValue?.selector != editSelection?.selector { editScope = nil; editState = "" }
+            // Clicking an element while Edit is armed from the selector opens the Edit panel.
+            if editSelection != nil, editArmed, leftPanel != .edit { leftPanel = .edit }
+        }
     }
     /// What the changes apply to: a selector for all similar elements (nil = this one), a state, phones only.
     var editScope: String?
@@ -2162,7 +2294,6 @@ final class AppModel {
     var previewCommands: [PreviewCommand] = []
     private var nextCommandID = 0
 
-    var isEditMode: Bool { leftPanel == .edit && project != nil }
 
     func runInPreview(_ js: String) {
         nextCommandID += 1

@@ -249,7 +249,7 @@ struct MotionBar: View {
             .help(m.playing ? "Pause (Space)" : "Play (Space)")
             Button { model.motionSeek(0) } label: { Image(systemName: "backward.end.fill") }
                 .buttonStyle(.borderless)
-                .help("Back to the start (Home)")
+                .help("Back to the start (Home)").accessibilityLabel("Back to the start")
 
             Text(Self.fmt(now)).font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .frame(minWidth: 40, alignment: .trailing)
@@ -271,7 +271,7 @@ struct MotionBar: View {
             Button { model.motionSetLoop(!m.loop) } label: { Image(systemName: "repeat") }
                 .buttonStyle(.borderless)
                 .foregroundStyle(m.loop ? Color.appAccent : Color.secondary)
-                .help(m.loop ? "Loop on (L)" : "Loop off (L)")
+                .help(m.loop ? "Loop on (L)" : "Loop off (L)").accessibilityLabel(m.loop ? "Loop on" : "Loop off")
             Menu {
                 Picker("Speed", selection: Binding(get: { m.speed }, set: { model.motionSetSpeed($0) })) {
                     Text("0.5×").tag(0.5); Text("1×").tag(1.0); Text("2×").tag(2.0)

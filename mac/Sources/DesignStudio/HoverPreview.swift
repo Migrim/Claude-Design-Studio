@@ -115,7 +115,7 @@ struct HoverLivePreview: View {
             .frame(width: g.size.width, height: g.size.height, alignment: centered ? .center : .topLeading)
             .clipped()
             .opacity(shown ? 1 : 0)
-            .animation(.easeInOut(duration: 0.4), value: shown)
+            .motion(.easeInOut(duration: 0.4), value: shown)
             .allowsHitTesting(false)
         }
         .task {

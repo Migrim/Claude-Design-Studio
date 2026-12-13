@@ -750,8 +750,13 @@ struct AccountsSettings: View {
                 if account.user == nil {
                     Button("Sign In") { account.signIn(fromSettings: true) }.buttonStyle(.borderedProminent)
                 } else {
-                    Button("Manage…") { NSWorkspace.shared.open(OneAuthConfig.dashboardURL) }
-                    Button("Sign Out") { account.signOut() }
+                    Button { NSWorkspace.shared.open(OneAuthConfig.dashboardURL) } label: {
+                        Label("Manage on the Web", systemImage: "arrow.up.right.square")
+                    }
+                    .help("Opens your account in the browser")
+                    Button(role: .destructive) { Task { await SyncEngine.shared.signOutAccount() } } label: {
+                        Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                    }
                 }
             }
             .padding(.vertical, 4)
@@ -868,3 +873,4 @@ struct SheetButton: ButtonStyle {
             .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
     }
 }
+

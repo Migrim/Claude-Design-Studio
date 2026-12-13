@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 
 // MARK: - Transcript
 //
@@ -324,7 +325,7 @@ struct StepRow: View {
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 header
-                    .onTapGesture { if expandable { withAnimation(.snappy(duration: 0.18)) { open.toggle() } } }
+                    .onTapGesture { if expandable { withMotion(.snappy(duration: 0.18)) { open.toggle() } } }
                 // A command shows its terminal while it runs, then folds away (open it again to see the output).
                 if open || (step.tool == "Bash" && step.running == true && step.command != nil) { expanded.transition(.opacity) }
             }
@@ -394,13 +395,7 @@ struct StepRow: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(imgs, id: \.self) { path in
-                                if let img = NSImage(contentsOfFile: path) {
-                                    Image(nsImage: img).resizable().scaledToFit().frame(height: 110)
-                                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.separator))
-                                        .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
-                                        .help("Open in Preview")
-                                }
+                                StepImage(path: path)
                             }
                         }
                     }
@@ -434,7 +429,7 @@ struct LiveTranscript: View {
         let hidden = showAll ? 0 : max(0, steps.count - recent)
         VStack(alignment: .leading, spacing: 2) {
             if hidden > 0 {
-                Button { withAnimation(.snappy(duration: 0.2)) { showAll = true } } label: {
+                Button { withMotion(.snappy(duration: 0.2)) { showAll = true } } label: {
                     Text("\(hidden) earlier step\(hidden == 1 ? "" : "s")").font(.system(size: 11)).foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
@@ -543,7 +538,7 @@ struct WorkSummary: View {
     var body: some View {
         let steps = message.steps ?? []
         VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(.snappy(duration: 0.2)) { open.toggle() } } label: {
+            Button { withMotion(.snappy(duration: 0.2)) { open.toggle() } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0))
                     Text(WorkSummaryLabel.text(message)).lineLimit(1)
@@ -805,5 +800,36 @@ struct TerminalSheet: View {
         }
         .padding(16)
         .frame(minWidth: 640, idealWidth: 760, minHeight: 360, idealHeight: 560)
+    }
+}
+
+
+/// A picture a step produced: decoded small and off the main thread, then remembered, so scrolling and redraws stay smooth.
+private struct StepImage: View {
+    let path: String
+    @State private var image: NSImage?
+    private static let cache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 120; return c }()
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFit().frame(height: 110)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.separator))
+                    .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+                    .help("Open in Preview")
+            }
+        }
+        .task(id: path) {
+            if let hit = Self.cache.object(forKey: path as NSString) { image = hit; return }
+            let loaded = await Task.detached(priority: .utility) { () -> NSImage? in
+                guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+                      let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                            kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                            kCGImageSourceThumbnailMaxPixelSize: 440] as CFDictionary) else { return nil }
+                return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            }.value
+            if let loaded { Self.cache.setObject(loaded, forKey: path as NSString); image = loaded }
+        }
     }
 }

@@ -13,6 +13,8 @@ enum Prefs {
     static var launchPage: String { d.string(forKey: "launchPage") ?? "home" }        // home · last · library
     static var autoRefreshLimits: Bool { bool("autoRefreshLimits", true) }
 
+    static var animateMessages: Bool { bool("animateMessages", true) }   // new chat messages ease in
+
     // Alerts
     static var finishSound: String { d.string(forKey: "finishSound") ?? "Glass" }      // "none" = silent
     static var failSound: String { d.string(forKey: "failSound") ?? "Basso" }
