@@ -23,11 +23,9 @@ struct ContentView: View {
                 NavigationSplitView(columnVisibility: $columns) {
                     sidebar
                 } detail: {
-                    VStack(spacing: 0) {
-                        Divider()   // the line under the toolbar, also in full screen where the system draws none
-                        detail
-                    }
-                    .overlay { remoteCover }
+                    detail
+                        .overlay(alignment: .top) { Divider() }   // the line under the toolbar, also in full screen where the system draws none
+                        .overlay { remoteCover }
                 }
             }
         }

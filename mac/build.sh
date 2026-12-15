@@ -31,6 +31,10 @@ echo "→ Bundling…"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Design Studio"
 cp "$SCRATCH/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+# Sparkle (the updater) travels inside the app.
+SPARKLE="$SCRATCH/swift/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+mkdir -p "$APP/Contents/Frameworks"; ditto "$SPARKLE" "$APP/Contents/Frameworks/Sparkle.framework"
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/Design Studio" 2>/dev/null || true
 [ -d Skills ] && cp -R Skills "$APP/Contents/Resources/Skills"   # built-in skills
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -61,6 +65,15 @@ if [ -f oneauth.env ]; then
   [ -n "${ONEAUTH_BASE_URL:-}" ] && $PB -c "Add :OneAuthBaseURL string $ONEAUTH_BASE_URL" "$PL"
 else
   echo "  (no oneauth.env: One-Auth sign-in won't work in this build)"
+fi
+# Updates: feed address and public key from updater.env (see release.sh); without it the app builds with the updater off.
+if [ -f updater.env ]; then
+  source ./updater.env
+  PB=/usr/libexec/PlistBuddy; PL="$APP/Contents/Info.plist"
+  $PB -c "Add :SUFeedURL string https://github.com/${UPDATE_REPO}/releases/latest/download/appcast.xml" "$PL"
+  $PB -c "Add :SUPublicEDKey string ${SU_PUBLIC_KEY}" "$PL"
+else
+  echo "  (no updater.env: this build can't check for updates)"
 fi
 codesign --force --deep -s - "$APP" >/dev/null 2>&1
 

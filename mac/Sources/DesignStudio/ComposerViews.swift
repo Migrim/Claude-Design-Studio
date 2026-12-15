@@ -131,22 +131,9 @@ struct ComposerView: View {
                 }
 
             // Shrinks gracefully: full labels → shorter labels → icons only, so it always fits the column.
-            // Only the first row that fits is shown. Each row's width is measured off-screen once, so resizing the column
-            // (or sliding a panel) compares two numbers instead of re-measuring five layouts on every frame.
-            let fit = rowWidths.count == Self.rowSizes.count ? (rowWidths.firstIndex { $0 <= rowSpace + 0.5 } ?? Self.rowSizes.count - 1) : 0
-            bottomRow(pill: Self.rowSizes[fit].0, model: Self.rowSizes[fit].1)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowSpace = $0 }
-                .background(alignment: .topLeading) {
-                    ForEach(Self.rowSizes.indices, id: \.self) { i in
-                        bottomRow(pill: Self.rowSizes[i].0, model: Self.rowSizes[i].1)
-                            .fixedSize()
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
-                                if rowWidths.count != Self.rowSizes.count { rowWidths = Array(repeating: 0, count: Self.rowSizes.count) }
-                                if abs(rowWidths[i] - w) > 0.5 { rowWidths[i] = w }
-                            }
-                            .hidden().frame(height: 0).allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                }
+            ViewThatFits(in: .horizontal) {
+                ForEach(Self.rowSizes.indices, id: \.self) { i in bottomRow(pill: Self.rowSizes[i].0, model: Self.rowSizes[i].1) }
+            }
         }
         .promptBox(focused: focused, dropping: dropping)
         .onDrop(of: [.image, .fileURL], isTargeted: $dropping) { model.handleImageDrop($0) }
@@ -156,8 +143,6 @@ struct ComposerView: View {
     enum LabelSize { case full, short, icon }
     /// Widest to narrowest: full labels → shorter labels → icons only.
     private static let rowSizes: [(LabelSize, LabelSize)] = [(.full, .full), (.full, .short), (.short, .short), (.icon, .short), (.icon, .icon)]
-    @State private var rowWidths: [CGFloat] = []
-    @State private var rowSpace: CGFloat = 0
 
     @ViewBuilder
     private func bottomRow(pill: LabelSize, model size: LabelSize) -> some View {

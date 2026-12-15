@@ -52,12 +52,16 @@ struct DesignStudioApp: App {
             .onAppear { if Onboarding.isDue(hasDesigns: !model.projects.isEmpty || !Store.pendingDownloads.isEmpty) {
                 model.showWelcome = true; showSplash = false; uiHidden = false   // the welcome opens with the same animation
             } }
-            .onAppear { RunAlerts.open = { [weak model] pid in model?.select(pid) }; SyncEngine.shared.attach(model); model.applyLaunchPage(); model.describeExistingDesigns(); model.loadOffloadedDesigns(); Store.removeUnusedVersions(of: model.projects); CodebaseImporter.removeOrphans(); Workspace.removeOrphans(); ThumbnailStore.trimDiskCache(); Export.sweepScratch() }
+            .onAppear { RunAlerts.open = { [weak model] pid in model?.select(pid) }; SyncEngine.shared.attach(model); AppUpdater.shared.start(); model.applyLaunchPage(); model.describeExistingDesigns(); model.loadOffloadedDesigns(); Store.removeUnusedVersions(of: model.projects); CodebaseImporter.removeOrphans(); Workspace.removeOrphans(); ThumbnailStore.trimDiskCache(); Export.sweepScratch() }
             .background(WindowFrameAutosave(name: "DesignStudioMainWindow"))
             .claudeSignInSheet(inSettings: false)
         }
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { AppUpdater.shared.checkForUpdates() }
+                    .disabled(!AppUpdater.shared.isConfigured)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Design") { model.homeDraft = ""; model.goHome(); AppDelegate.reopenWindowIfNone() }.keyboardShortcut("n")
                 Button("Library: Designs") { model.openGallery() }.keyboardShortcut("d", modifiers: [.command, .shift])

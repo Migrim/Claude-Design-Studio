@@ -5,6 +5,15 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     case general = "General", alerts = "Alerts", claude = "Claude", permissions = "Permissions", designs = "Designs",
          skills = "Skills", accounts = "Accounts", advanced = "Advanced"
     var id: String { rawValue }
+    /// What the sidebar shows (the raw value stays as the saved name).
+    var title: String {
+        switch self { case .alerts: "Notifications"; case .accounts: "Account & Sync"; default: rawValue }
+    }
+    /// The sidebar's groups, in order.
+    static let groups: [(name: String, panes: [SettingsPane])] = [
+        ("App", [.general, .alerts, .accounts, .advanced]),
+        ("Designs & Claude", [.designs, .claude, .permissions, .skills]),
+    ]
     var symbol: String {
         switch self {
         case .general: "gearshape.fill"; case .alerts: "bell.badge.fill"; case .claude: "sparkles"; case .permissions: "hand.raised.fill"
@@ -33,6 +42,8 @@ private let settingsIndex: [SettingEntry] = [
     .init(title: "Animate new messages", pane: .general, keywords: "chat"),
     .init(title: "Open on launch", pane: .general, keywords: "startup home library"),
     .init(title: "Show the splash screen", pane: .general, keywords: "startup"),
+    .init(title: "Check for updates automatically", pane: .general, keywords: "software update version sparkle"),
+    .init(title: "Check for Updates Now", pane: .general, keywords: "software update version"),
     .init(title: "Show up-to-date plan limits on Home", pane: .general, keywords: "usage session week"),
     .init(title: "Alert me when Claude needs an answer", pane: .alerts, keywords: "question notification sound"),
     .init(title: "Mute while I'm looking at that design", pane: .alerts),
@@ -80,25 +91,29 @@ struct SettingsView: View {
     private var results: [SettingEntry] {
         let q = query.trimmingCharacters(in: .whitespaces)
         return settingsIndex.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.keywords.localizedCaseInsensitiveContains(q)
-            || $0.pane.rawValue.localizedCaseInsensitiveContains(q) }
+            || $0.pane.title.localizedCaseInsensitiveContains(q) }
     }
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         NavigationSplitView {
-            List(selection: Binding(get: { Optional(pane) }, set: { if let p = $0 { pane = p } })) {
-                ForEach(SettingsPane.allCases) { p in
-                    HStack(spacing: 8) {
-                        Image(systemName: p.symbol)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 22, height: 22)
-                            .background(p.color.gradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        Text(p.rawValue)
+            List(selection: Binding(get: { Optional(pane) }, set: { if let p = $0 { pane = p; query = "" } })) {
+                ForEach(SettingsPane.groups, id: \.name) { group in
+                    Section(group.name) {
+                        ForEach(group.panes) { p in
+                            HStack(spacing: 8) {
+                                Image(systemName: p.symbol)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 22, height: 22)
+                                    .background(p.color.gradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                Text(p.title)
+                            }
+                            .padding(.vertical, 2)
+                            .tag(p)
+                        }
                     }
-                    .padding(.vertical, 2)
-                    .tag(p)
                 }
             }
             .listStyle(.sidebar)
@@ -117,7 +132,7 @@ struct SettingsView: View {
                                         .background(r.pane.color.gradient, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                                     Text(r.title)
                                     Spacer()
-                                    Text(r.pane.rawValue).font(.caption).foregroundStyle(.secondary)
+                                    Text(r.pane.title).font(.caption).foregroundStyle(.secondary)
                                 }
                                 .contentShape(Rectangle())
                             }
@@ -138,7 +153,7 @@ struct SettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .navigationTitle(searching ? "Search" : pane.rawValue)
+            .navigationTitle(searching ? "Search" : pane.title)
         }
         .navigationSplitViewStyle(.balanced)
         .searchable(text: $query, placement: .sidebar, prompt: "Search")
@@ -220,8 +235,6 @@ private struct GeneralSettings: View {
                         }
                     }
                 }
-            }
-            Section("Chat") {
                 Toggle("Animate new messages", isOn: $animateMessages)
             }
             Section("Startup") {
@@ -237,8 +250,36 @@ private struct GeneralSettings: View {
                     SettingLabel("Show up-to-date plan limits on Home", "Keeps the session and weekly usage fresh.")
                 }
             }
+            UpdateSection()
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Software updates: automatic checks, a button to check now, and the installed version.
+private struct UpdateSection: View {
+    @State private var automatic = AppUpdater.shared.automaticallyChecks
+    private var version: String {
+        let i = Bundle.main.infoDictionary
+        return "\(i?["CFBundleShortVersionString"] as? String ?? "?") (build \(i?["CFBundleVersion"] as? String ?? "?"))"
+    }
+    var body: some View {
+        Section("Updates") {
+            LabeledContent("Version", value: version)
+            LabeledContent("Updater", value: AppUpdater.shared.engineVersion)
+            Toggle(isOn: $automatic) {
+                SettingLabel("Check for updates automatically", "Looks for a new version in the background and asks before installing.")
+            }
+            .disabled(!AppUpdater.shared.isConfigured)
+            .onChange(of: automatic) { _, on in AppUpdater.shared.automaticallyChecks = on }
+            HStack {
+                Button("Check for Updates Now") { AppUpdater.shared.checkForUpdates() }
+                    .disabled(!AppUpdater.shared.isConfigured)
+                if !AppUpdater.shared.isConfigured {
+                    Text("Not available in this build.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }
 
