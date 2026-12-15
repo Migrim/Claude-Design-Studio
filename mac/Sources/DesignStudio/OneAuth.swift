@@ -364,6 +364,27 @@ final class OneAuthAccount {
 // MARK: - Views
 
 /// Round account picture (or initials).
+/// The Mac user's own picture, or their initials: shown in place of a One-Auth account when working without one.
+struct LocalAvatar: View {
+    var size: CGFloat = 26
+    var body: some View {
+        Group {
+            if let img = UserProfile.picture {
+                Image(nsImage: img).resizable().scaledToFill()
+            } else {
+                ZStack {
+                    LinearGradient(colors: [Color.appAccent.opacity(0.9), Color.appAccent.opacity(0.6)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Text(String(UserProfile.name.split(separator: " ").prefix(2).compactMap(\.first)).uppercased())
+                        .font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(Color.onAccent)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(Color.primary.opacity(0.1)))
+    }
+}
+
 struct AccountAvatar: View {
     var user: OneAuthAccount.User?
     var size: CGFloat = 26
@@ -394,6 +415,7 @@ struct SidebarFooter: View {
     @Environment(AppModel.self) private var model
     @State private var hover = false
     @State private var showAccount = false
+    @AppStorage("useWithoutOneAuth") private var withoutOneAuth = false
 
     var body: some View {
         HStack(spacing: 9) {
@@ -421,6 +443,28 @@ struct SidebarFooter: View {
                 .help(user.email)
                 .popover(isPresented: $showAccount, arrowEdge: .top) {
                     AccountPopover(user: user, licenseLine: licenseLine) { showAccount = false }
+                }
+            } else if withoutOneAuth {
+                Button { showAccount.toggle() } label: {
+                    HStack(spacing: 9) {
+                        LocalAvatar(size: 26)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(UserProfile.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                            Text(UserProfile.macName).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $showAccount, arrowEdge: .top) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Working without One-Auth").font(.system(size: 13, weight: .semibold))
+                        Text("Your designs stay on this Mac. Sign in to sync them between Macs.")
+                            .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Button("Sign in with One-Auth") { showAccount = false; account.signIn() }.buttonStyle(.borderedProminent)
+                    }
+                    .padding(14).frame(width: 250)
                 }
             } else {
                 Button { account.signIn() } label: {

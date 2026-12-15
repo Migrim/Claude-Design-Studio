@@ -8,6 +8,9 @@ enum UserProfile {
         return n.isEmpty ? NSUserName() : n
     }()
 
+    /// The Mac's name as System Settings shows it ("Sebastian's MacBook Pro").
+    static var macName: String { Host.current().localizedName ?? ProcessInfo.processInfo.hostName }
+
     static let picture: NSImage? = {
         // The account photo lives in the local directory service as hex-encoded JPEG.
         let p = Process()

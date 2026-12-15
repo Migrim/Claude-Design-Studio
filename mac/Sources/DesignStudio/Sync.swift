@@ -977,27 +977,33 @@ struct SyncSettingsSection: View {
     @State private var unlocking = false
 
     var body: some View {
-        Section {
-            Toggle(isOn: Binding(get: { sync.enabled }, set: { on in
-                if on { Task { await sync.turnOn() } }
-                else if sync.confirmLeaving("Turn off cloud sync?", button: "Turn Off") { sync.turnOff() }
-            })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Cloud sync")
-                    Text(sync.encrypt ? "Encrypted end to end" : "Not encrypted: One-Auth can read synced designs").font(.system(size: 11.5)).foregroundStyle(.secondary)
+        Group {
+            Section("Sync") {
+                Toggle(isOn: Binding(get: { sync.enabled }, set: { on in
+                    if on { Task { await sync.turnOn() } }
+                    else if sync.confirmLeaving("Turn off cloud sync?", button: "Turn Off") { sync.turnOff() }
+                })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Cloud sync")
+                        Text(sync.encrypt ? "Encrypted end to end" : "Not encrypted: One-Auth can read synced designs").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    }
                 }
-            }
-            .disabled(!account.isSignedIn)
+                .disabled(!account.isSignedIn)
 
-            if !account.isSignedIn {
-                Text("Sign in with One-Auth to turn on sync.").font(.system(size: 11.5)).foregroundStyle(.secondary)
-            } else if sync.enabled {
-                if sync.needsKey { unlock } else { status }
+                if !account.isSignedIn {
+                    Text("Sign in with One-Auth to turn on sync.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                } else if sync.enabled {
+                    if sync.needsKey { unlock } else { statusRows }
+                }
+                if let e = sync.error { Text(e).font(.system(size: 11.5)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                if let n = sync.notice { Text(n).font(.system(size: 11.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             }
-            if let e = sync.error { Text(e).font(.system(size: 11.5)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-            if let n = sync.notice { Text(n).font(.system(size: 11.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
-        } header: {
-            Text("Sync")
+            if account.isSignedIn && sync.enabled && !sync.needsKey {
+                Section("What to sync") { whatToSync }
+                Section("Devices") { deviceRows }
+                Section("Privacy") { privacyRows }
+                Section { actionRows }
+            }
         }
         .sheet(isPresented: $sync.showRecovery) { RecoveryKeySheet() }
         .confirmationDialog("Delete all synced designs from One-Auth?", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -1007,7 +1013,7 @@ struct SyncSettingsSection: View {
         }
     }
 
-    @ViewBuilder private var status: some View {
+    @ViewBuilder private var statusRows: some View {
         LabeledContent("Status") {
             HStack(spacing: 6) {
                 if sync.syncing { ProgressView().controlSize(.small); Text("Syncing…") }
@@ -1030,27 +1036,35 @@ struct SyncSettingsSection: View {
             }
             .padding(.vertical, 2)
         }
-        Text("What to sync").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 6)
-        Toggle(isOn: Binding(get: { sync.includeDesigns }, set: { sync.includeDesigns = $0 })) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Designs")
-                Text("Pages, versions and chats.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+    }
+
+    /// Designs and assets, assets only, or designs only.
+    private enum Scope: String, CaseIterable { case both = "Designs and assets", assets = "Assets only", designs = "Designs only" }
+    private var scope: Binding<Scope> {
+        Binding(get: { sync.includeDesigns ? (sync.includeAssets ? .both : .designs) : .assets },
+                set: { sync.includeDesigns = $0 != .assets; sync.includeAssets = $0 != .designs })
+    }
+
+    @ViewBuilder private var whatToSync: some View {
+        Picker("Sync", selection: scope) {
+            ForEach(Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        Text(scope.wrappedValue == .assets ? "Your fonts, images and snippets sync. Designs stay on this Mac."
+             : scope.wrappedValue == .designs ? "Pages, versions and chats sync. The asset library stays on this Mac."
+             : "Designs (pages, versions, chats) and the asset library sync. Large assets are chosen one by one.")
+            .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if sync.includeDesigns {
+            Toggle(isOn: Binding(get: { sync.includeArchived }, set: { sync.includeArchived = $0 })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Include archived designs")
+                    Text("Off: designs in the Archive stay on this Mac.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
             }
         }
-        Toggle(isOn: Binding(get: { sync.includeArchived }, set: { sync.includeArchived = $0 })) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Include archived designs")
-                Text("Off: designs in the Archive stay on this Mac.").font(.system(size: 11.5)).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.leading, 18).disabled(!sync.includeDesigns)
-        Toggle(isOn: Binding(get: { sync.includeAssets }, set: { sync.includeAssets = $0 })) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Assets")
-                Text("Fonts, images and snippets from your library. Large files are chosen one by one.").font(.system(size: 11.5)).foregroundStyle(.secondary)
-            }
-        }
-        Text("Devices").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 6)
+    }
+
+    @ViewBuilder private var deviceRows: some View {
         ForEach(sync.devices) { d in
             LabeledContent {
                 if d.isThis { Text("This Mac").foregroundStyle(.secondary) }
@@ -1073,7 +1087,9 @@ struct SyncSettingsSection: View {
             }
         }
         .task { await sync.loadDevices() }
-        Text("Privacy").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 6)
+    }
+
+    @ViewBuilder private var privacyRows: some View {
         Toggle(isOn: Binding(get: { sync.encrypt }, set: { on in
             if on { sync.encrypt = true } else { confirmDecrypt = true }
         })) {
@@ -1098,6 +1114,9 @@ struct SyncSettingsSection: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private var actionRows: some View {
         HStack {
             Button { Task { await sync.syncNow() } } label: { Label("Sync Now", systemImage: "arrow.triangle.2.circlepath") }
                 .disabled(sync.syncing || sync.paused)

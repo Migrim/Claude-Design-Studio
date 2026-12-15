@@ -425,6 +425,7 @@ struct GitHubSignInView: View {
     @State private var gh = GitHubConnection.shared
     @State private var showToken = false
     @State private var token = ""
+    @AppStorage("useWithoutOneAuth") private var withoutOneAuth = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -675,6 +676,7 @@ struct AccountsSettings: View {
     @State private var account = OneAuthAccount.shared
     @State private var showToken = false
     @State private var token = ""
+    @AppStorage("useWithoutOneAuth") private var withoutOneAuth = false
 
     var body: some View {
         Form {
@@ -740,10 +742,10 @@ struct AccountsSettings: View {
     private var oneAuth: some View {
         Section("One-Auth") {
             HStack(spacing: 12) {
-                AccountAvatar(user: account.user, size: 32)
+                if account.user == nil && withoutOneAuth { LocalAvatar(size: 32) } else { AccountAvatar(user: account.user, size: 32) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(account.user?.displayName ?? "One-Auth").font(.system(size: 13, weight: .semibold))
-                    Text(account.user == nil ? "Not signed in" : account.licenseLine)
+                    Text(account.user?.displayName ?? (withoutOneAuth ? UserProfile.name : "One-Auth")).font(.system(size: 13, weight: .semibold))
+                    Text(account.user != nil ? account.licenseLine : withoutOneAuth ? UserProfile.macName : "Not signed in")
                         .font(.system(size: 11.5)).foregroundStyle(account.licenseValid == false ? Color.orange : Color.secondary)
                 }
                 Spacer()
@@ -760,6 +762,11 @@ struct AccountsSettings: View {
                 }
             }
             .padding(.vertical, 4)
+            if account.user == nil {
+                Toggle(isOn: $withoutOneAuth) {
+                    SettingLabel("Use without One-Auth", "Hides the sign-in banner in the sidebar and shows your Mac account instead. Designs stay on this Mac.")
+                }
+            }
         }
     }
 

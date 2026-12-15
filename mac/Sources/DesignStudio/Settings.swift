@@ -66,7 +66,9 @@ private let settingsIndex: [SettingEntry] = [
     .init(title: "Live preview", pane: .designs, keywords: "while claude works update interval"),
     .init(title: "Check designs with screenshots", pane: .designs, keywords: "quality checks verify"),
     .init(title: "Use skills", pane: .skills, keywords: "installed"),
+    .init(title: "Use without One-Auth", pane: .accounts, keywords: "local account sign in banner sidebar offline"),
     .init(title: "Cloud sync", pane: .accounts, keywords: "cloud one-auth icloud"),
+    .init(title: "What to sync", pane: .accounts, keywords: "assets only designs only cloud"),
     .init(title: "Encrypt synced data", pane: .accounts, keywords: "sync cloud encryption"),
     .init(title: "Include archived designs", pane: .accounts, keywords: "cloud archive"),
     .init(title: "Assets", pane: .accounts, keywords: "sync cloud library fonts images"),
@@ -117,7 +119,7 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(190)
+            .navigationSplitViewColumnWidth(214)
             .toolbar(removing: .sidebarToggle)
         } detail: {
             Group {
@@ -164,7 +166,7 @@ struct SettingsView: View {
 }
 
 /// A setting's name with one line about what it does.
-private struct SettingLabel: View {
+struct SettingLabel: View {
     var title: String
     var hint: String
     var warning = false
