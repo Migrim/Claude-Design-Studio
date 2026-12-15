@@ -8,7 +8,7 @@ enum SlashCommand: String, CaseIterable, Identifiable {
 
     var summary: String {
         switch self {
-        case .clear: "Start a new conversation (Claude forgets this one)"
+        case .clear: "Clear the chat and start fresh"
         case .compact: "Summarise the conversation to free up context"
         case .usage: "Plan limits and token usage"
         case .context: "How full this conversation's context is"

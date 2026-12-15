@@ -523,7 +523,15 @@ struct ElementSelection: Hashable {
     var leaf: Bool = false               // only text inside (its text can be edited in the panel)
     var parent: String = ""              // selector of the parent element ("" = none)
     var label: String = ""               // e.g. "h1.hero-title"
+    var place: ElementPlace? = nil       // where it is in the page's source
     var similar: [SimilarElements] = []  // selectors that also match other elements
+}
+
+struct ElementPlace: Hashable {
+    var tag: String
+    var index: Int      // among the page's elements of this tag
+    var classes: String
+    var id: String
 }
 
 struct SimilarElements: Hashable {

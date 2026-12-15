@@ -88,6 +88,8 @@ extension AppModel {
             lastEditTag = ""
             setElementStyle(props)
         }
+        if let c = d["component"] as? [String: Any] { saveComponent(html: c["html"] as? String ?? "", css: c["css"] as? String ?? "",
+                                                                     label: c["label"] as? String ?? "", text: c["text"] as? String ?? "", place: c) }
         if let tree = d["tree"] as? [[String: Any]] {
             layers = tree.enumerated().map { i, n in
                 LayerNode(id: i, selector: n["selector"] as? String ?? "", label: n["label"] as? String ?? "",
@@ -103,6 +105,61 @@ extension AppModel {
         if isPrint, n.page >= 0 { printPage = n.page }
         selectElement(n.selector)
         runInPreview("window.__ldsHunt && window.__ldsHunt(\((try? JSONSerialization.data(withJSONObject: n.selector, options: .fragmentsAllowed)).map { String(decoding: $0, as: UTF8.self) } ?? "''"))")
+    }
+
+    /// Asks the page for the selected element as a component; it comes back in handleEditMessage.
+    func saveSelectionAsComponent() {
+        guard let sel = editSelection ?? selection else { return }
+        componentPending = true
+        componentTarget = savedAsset(for: sel)?.id
+        componentKey = "\(selectedID ?? "")|\(sel.selector)"
+        runInPreview("window.__ldsComponent && window.__ldsComponent(\(jsString(sel.selector)))")
+    }
+
+    /// Stores the element in the asset library as a component that remembers where it came from.
+    func saveComponent(html: String, css: String, label: String, text: String, place: [String: Any]) {
+        guard componentPending, !html.isEmpty else { return }
+        componentPending = false
+        let base = text.isEmpty ? label : text
+        let name = base.isEmpty ? "Component" : String(base.prefix(32)).capitalized
+        let file = "<style>\n\(css)\n</style>\n\(html)\n"
+        do {
+            let a: LibraryAsset
+            if let target = componentTarget, assets.asset(target) != nil {
+                assets.update(target, content: Data(file.utf8)) { _ in }   // the earlier file stays under Versions
+                a = assets.asset(target)!
+                if let pid = selectedID { setStamp(pid, a.id, a.revision) }
+            } else {
+                a = try assets.add(data: Data(file.utf8), filename: name + ".html", name: name, kind: .component,
+                                   note: "Saved from \(project?.name ?? "a design"). Reusable \(label) component.")
+                if let pid = selectedID { setOrigin(a.id, pid) }
+                nameComponent(a, html: html, label: label, text: text)
+            }
+            markComponent(a, at: place)
+            savedComponent = a.name
+            if let k = componentKey { componentAssets[k] = a.id }
+            Task { try? await Task.sleep(for: .seconds(3.5)); if savedComponent == assets.asset(a.id)?.name { savedComponent = nil } }
+        } catch { self.error = "Couldn't save the component: \(error.localizedDescription)" }
+    }
+
+    /// A fast model gives the new component a short name, unless you have renamed it meanwhile.
+    private func nameComponent(_ a: LibraryAsset, html: String, label: String, text: String) {
+        let ask = "Name this UI component for a component library in 1 to 3 words, by what it is (e.g. \"Profile Header\", \"Buy Button\"). Reply with the name only.\n\nElement: \(label)\nText: \(text)\n\n"
+            + String(ComponentWorkspace.shorten(html).0.prefix(3000))
+        Task {
+            var raw = ""
+            let stream = ClaudeRunner().runBackground(system: "You name UI components. Reply with the name only.",
+                                                      model: BackgroundModel.fast, effort: "low", content: [["type": "text", "text": ask]])
+            do { for try await ev in stream { if case .text(let t) = ev { raw += t } } } catch { return }
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines)[0]
+            let name = String(line.trimmingCharacters(in: CharacterSet(charactersIn: " \"'.*#`")).prefix(40))
+            guard !name.isEmpty, assets.asset(a.id)?.name == a.name else { return }
+            assets.update(a.id) { $0.name = name }
+            if savedComponent == a.name {
+                savedComponent = name
+                Task { try? await Task.sleep(for: .seconds(3)); if savedComponent == name { savedComponent = nil } }
+            }
+        }
     }
 
     func loadLayers() { runInPreview("window.__ldsTree && window.__ldsTree()") }
@@ -432,5 +489,14 @@ struct GradientEditor: View {
                 }
             }
         }
+    }
+}
+
+extension AppModel {
+    /// The library asset this element was saved as (nil when it wasn't, or the asset is gone).
+    func savedAsset(for sel: ElementSelection) -> LibraryAsset? {
+        // A placed copy says which component it is.
+        if let id = Self.componentIDs(in: String(sel.html.prefix { $0 != ">" })).first, let a = assets.asset(id) { return a }
+        return componentAssets["\(selectedID ?? "")|\(sel.selector)"].flatMap { assets.asset($0) }
     }
 }

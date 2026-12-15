@@ -277,7 +277,8 @@ final class ClaudeRunner: @unchecked Sendable {
             var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
                         "--include-partial-messages", "--verbose", "--replay-user-messages",
                         "--tools", all.joined(separator: ","), "--strict-mcp-config",
-                        "--model", model, "--effort", effort]
+                        "--model", model, "--effort", effort,
+                        "--thinking-display", "summarized"]
             // The system prompt goes in a file: on the command line it would show in `ps` and count against the size limit.
             let promptFile = Self.promptFolder.appendingPathComponent(UUID().uuidString + ".txt")
             if (try? FileManager.default.createDirectory(at: Self.promptFolder, withIntermediateDirectories: true)) != nil,

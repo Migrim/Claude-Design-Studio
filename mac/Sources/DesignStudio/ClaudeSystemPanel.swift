@@ -98,18 +98,15 @@ struct ClaudeSystemPanel: View {
                         .buttonStyle(.borderless).foregroundStyle(showSources ? Color.appAccent : .secondary)
                         .help("Add repo or folder").accessibilityLabel("Add repo or folder")
                     Spacer()
-                    Menu {
-                        Picker("Model", selection: Binding(get: { model.systemModel }, set: { model.systemModel = $0 })) { ForEach(modelOptions, id: \.id) { Text($0.label).tag($0.id) } }
-                        Picker("Effort", selection: Binding(get: { model.systemEffort }, set: { model.systemEffort = $0 })) { ForEach(effortOptions, id: \.id) { Text($0.label).tag($0.id) } }
-                    } label: {
+                    ModelMenu(model: Binding(get: { model.systemModel }, set: { model.systemModel = $0 }),
+                              effort: Binding(get: { model.systemEffort }, set: { model.systemEffort = $0 })) {
                         Text(modelOptions.first { $0.id == model.systemModel }?.label ?? "").font(.system(size: 11.5))
                     }
-                    .menuStyle(.borderlessButton).fixedSize().foregroundStyle(.secondary)
                     Button {
                         if job?.running == true { model.stopSystemJob() } else { send() }
                     } label: {
                         Image(systemName: job?.running == true ? "stop.fill" : "arrow.up")
-                            .font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                            .font(.system(size: 11, weight: .bold)).foregroundStyle(canSend || job?.running == true ? Color.onAccent : Color.white)
                             .frame(width: 24, height: 24)
                             .background(Circle().fill(canSend || job?.running == true ? Color.appAccent : Color.secondary.opacity(0.35)))
                     }

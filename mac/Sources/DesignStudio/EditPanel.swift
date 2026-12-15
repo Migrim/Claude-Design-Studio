@@ -30,6 +30,7 @@ struct EditPanel: View {
                     .id("\(s.selector) \(model.editTargetKey ?? "")")
             } else if tweaksEnabled {
                 VStack(spacing: 0) {
+                    InsertAssetButton().padding(.horizontal, 12).padding(.top, 10)
                     ScrollView {
                         if !model.tweaks.isEmpty {
                             EditSection("Page") { PageStylesSection() }
@@ -111,6 +112,25 @@ private struct ElementInspector: View {
                     .help("Deselect (Esc)").accessibilityLabel("Deselect")
             }
             .padding(.horizontal, 14).frame(height: 40)
+            Divider()
+            HStack(spacing: 8) {
+                Button { model.saveSelectionAsComponent() } label: {
+                    if let n = model.savedComponent {
+                        Label("Saved “\(n)”", systemImage: "checkmark.circle.fill").frame(maxWidth: .infinity).foregroundStyle(.green)
+                    } else {
+                        Label(model.savedAsset(for: sel) == nil ? "Save as Component" : "Update Component", systemImage: "rectangle.on.rectangle.angled").frame(maxWidth: .infinity)
+                    }
+                }
+                .controlSize(.regular)
+                if let saved = model.savedAsset(for: sel) {
+                    Button { model.openComponent(saved.id) } label: { Image(systemName: "arrow.right") }
+                        .controlSize(.regular).help("Open the component").accessibilityLabel("Open the component")
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .motion(.easeOut(duration: 0.2), value: model.savedComponent)
+            .help("Saves this element to your asset library so you can reuse and refine it")
+            InsertAssetButton(title: "Insert After").padding(.horizontal, 14).padding(.bottom, 8)
             Divider()
             TargetBar(sel: sel)
             Divider()
@@ -286,7 +306,7 @@ private struct ElementInspector: View {
                     Spacer()
                     Button(action: send) {
                         Image(systemName: "arrow.up").font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ask.trimmingCharacters(in: .whitespaces).isEmpty ? Color.white : Color.onAccent)
                             .frame(width: 26, height: 26)
                             .background(Circle().fill(ask.trimmingCharacters(in: .whitespaces).isEmpty ? Color.secondary.opacity(0.35) : Color.appAccent))
                     }
@@ -373,7 +393,7 @@ private struct PageControlsButton: View {
                 }
                 .frame(width: 26, height: 26)
                 .background(Circle().fill(Color.appAccent.opacity(busy ? 0.15 : 1)))
-                .foregroundStyle(.white)
+                .foregroundStyle(busy ? Color.primary : Color.onAccent)
             }
             .buttonStyle(.plain)
             .disabled(busy || model.isGenerating)
@@ -564,7 +584,7 @@ struct NumberField: View {
 }
 
 /// Colour picker plus hex field. allowNone adds a "none" button (transparent).
-private struct ColorField: View {
+struct ColorField: View {
     var value: String
     var allowNone = false
     var compact = false

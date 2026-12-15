@@ -260,10 +260,16 @@ struct TranscriptView: View {
     }
 }
 
+extension EnvironmentValues {
+    /// Set by the chat: the newest step is being opened, so keep the chat at its end if it is there.
+    @Entry var followExpansion: () -> Void = {}
+}
+
 struct StepRow: View {
     let step: AgentStep
     var live = false
     @State private var open = false
+    @Environment(\.followExpansion) private var followExpansion
 
     private var icon: String {
         switch step.kind {
@@ -325,9 +331,20 @@ struct StepRow: View {
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 header
-                    .onTapGesture { if expandable { withMotion(.snappy(duration: 0.18)) { open.toggle() } } }
+                    .onTapGesture {
+                        guard expandable else { return }
+                        if live && !open { followExpansion() }
+                        withMotion(.snappy(duration: 0.18)) { open.toggle() }
+                    }
                 // A command shows its terminal while it runs, then folds away (open it again to see the output).
                 if open || (step.tool == "Bash" && step.running == true && step.command != nil) { expanded.transition(.opacity) }
+                // The end of the current thought, while its row is closed.
+                else if live, step.kind == .thinking, let t = step.text, !t.isEmpty {
+                    Text(String(t.suffix(320)).trimmingCharacters(in: .whitespacesAndNewlines))
+                        .font(.caption).foregroundStyle(.tertiary).lineLimit(4)
+                        .padding(.leading, 23)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
     }
@@ -436,12 +453,6 @@ struct LiveTranscript: View {
             }
             ForEach(steps.suffix(steps.count - hidden)) { step in
                 StepRow(step: step, live: step.id == steps.last?.id)
-                if step.kind == .thinking, step.id == steps.last?.id, let t = step.text, !t.isEmpty {
-                    Text(String(t.suffix(320)).trimmingCharacters(in: .whitespacesAndNewlines))
-                        .font(.caption).foregroundStyle(.tertiary).lineLimit(4)
-                        .padding(.leading, 23)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
             }
         }
     }

@@ -40,6 +40,7 @@ struct BrandLogo: View {
             }
         }
         .frame(width: cell * CGFloat(Self.columns), height: height * CGFloat(shown.count))
+        .drawingGroup()   // drawn once, then only moved while the layout animates
     }
 }
 
@@ -60,9 +61,10 @@ struct HomeView: View {
     var body: some View {
         @Bindable var model = model
         // Not scrollable: centred in the window. If the window is too short, the logo steps aside so everything else still fits.
-        ViewThatFits(in: .vertical) {
-            content(banner: true)
-            content(banner: false)
+        // A plain height check, not ViewThatFits: that re-measured both layouts on every frame of the usage panel's slide.
+        GeometryReader { geo in
+            content(banner: geo.size.height >= 560)
+                .frame(maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()

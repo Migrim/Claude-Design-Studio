@@ -85,7 +85,8 @@ private let inspectorJS = """
     return { selector: sel(el), html: h, tag: el.tagName.toLowerCase(), context: describe(el), styles,
       inner: el.innerHTML.length < 20000 ? el.innerHTML : '', leaf: el.children.length === 0 && el.textContent.trim().length > 0,
       parent: par && par !== document.body && par !== document.documentElement ? sel(par) : '',
-      label: el.tagName.toLowerCase() + (el.classList[0] ? '.' + el.classList[0] : ''), similar: similar(el) };
+      label: el.tagName.toLowerCase() + (el.classList[0] ? '.' + el.classList[0] : ''), similar: similar(el),
+      place: { at: [...document.getElementsByTagName(el.tagName)].filter(n => !n.closest('[data-lds-ui]')).indexOf(el), cls: el.getAttribute('class') || '', id: el.id || '' } };
   };
   // "All .card (3)": the element's classes, or its tag when it has none, that match other elements too.
   const similar = (el) => {
@@ -447,6 +448,9 @@ struct WebPreview: NSViewRepresentable {
                          styles: d["styles"] as? [String: String] ?? [:], inner: d["inner"] as? String ?? "",
                          leaf: d["leaf"] as? Bool ?? false, parent: d["parent"] as? String ?? "",
                          label: d["label"] as? String ?? "",
+                         place: (d["place"] as? [String: Any]).flatMap { p in
+                             (p["at"] as? NSNumber).map { ElementPlace(tag: d["tag"] as? String ?? "", index: $0.intValue, classes: p["cls"] as? String ?? "", id: p["id"] as? String ?? "") }
+                         },
                          similar: (d["similar"] as? [[String: Any]] ?? []).compactMap { s in
                              (s["selector"] as? String).map { SimilarElements(selector: $0, count: (s["count"] as? NSNumber)?.intValue ?? 0) }
                          })
@@ -911,7 +915,7 @@ struct WebPreview: NSViewRepresentable {
                 return
             }
             guard let d = message.body as? [String: Any] else { return }
-            if d["drag"] != nil || d["tree"] != nil { onEdit?(d); return }
+            if d["drag"] != nil || d["tree"] != nil || d["component"] != nil { onEdit?(d); return }
             onPick?(WebPreview.selection(from: d))
         }
     }

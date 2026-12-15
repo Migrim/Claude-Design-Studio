@@ -164,7 +164,7 @@ struct GeneratingOrb: View {
             OrbView(style: OrbStyle.resolve(orbStyle, seed: start.timeIntervalSince1970), start: start)
                 .opacity(hovering ? 0 : 1)
             Circle().fill(Color.appAccent)
-                .overlay(Image(systemName: "stop.fill").font(.system(size: 11, weight: .bold)).foregroundStyle(.white))
+                .overlay(Image(systemName: "stop.fill").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.onAccent))
                 .opacity(hovering ? 1 : 0)
         }
         .frame(width: 26, height: 26)

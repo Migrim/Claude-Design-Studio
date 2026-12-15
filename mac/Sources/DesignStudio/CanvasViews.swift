@@ -153,6 +153,7 @@ struct CanvasView: View {
                     Spacer()
                     if model.hasDirectEdits { DirectEditsPill() }
                     if !model.previewIssues.isEmpty { PreviewIssuesPill() }
+                    if !model.staleComponents.isEmpty && !model.isGenerating { StaleComponentsPill() }
                 }
                 .padding(.bottom, 22)
             }
@@ -328,7 +329,7 @@ struct ResizeHandles: View {
                 .gesture(drag(.bottom))
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(start != nil ? Color.white : Color.secondary)
+                .foregroundStyle(start != nil ? Color.onAccent : Color.secondary)
                 .frame(width: 20, height: 20)
                 .background(Circle().fill(start != nil ? Color.appAccent : Color(nsColor: .controlBackgroundColor)))
                 .overlay(Circle().strokeBorder(Color.primary.opacity(0.12)))
@@ -377,17 +378,35 @@ struct DotGrid: View {
     var body: some View {
         Canvas { ctx, size in
             let step: CGFloat = 18
+            var dots = Path()   // one path, one fill: thousands of separate fills made resizing the canvas lag
             var y: CGFloat = step / 2
             while y < size.height {
                 var x: CGFloat = step / 2
                 while x < size.width {
-                    ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 1.4, height: 1.4)), with: .color(.primary.opacity(0.12)))
+                    dots.addEllipse(in: CGRect(x: x, y: y, width: 1.4, height: 1.4))
                     x += step
                 }
                 y += step
             }
+            ctx.fill(dots, with: .color(.primary.opacity(0.12)))
         }
         .background(Color(nsColor: .underPageBackgroundColor))
     }
 }
 
+
+/// Placed components whose library version has changed.
+struct StaleComponentsPill: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        let n = model.staleComponents.count
+        HStack(spacing: 10) {
+            Image(systemName: "rectangle.on.rectangle.angled").foregroundStyle(.secondary)
+            Text("\(n) component\(n == 1 ? "" : "s") changed in your library").font(.system(size: 12, weight: .medium))
+            Button("Update") { model.updateComponents() }.controlSize(.small).buttonStyle(.borderedProminent)
+        }
+        .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 6)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.separator))
+    }
+}

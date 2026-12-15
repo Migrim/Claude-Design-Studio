@@ -793,7 +793,7 @@ final class AppModel {
         viewing = project.map { $0.versions.isEmpty ? nil : $0.versions.count - 1 } ?? nil
     }
 
-    enum Page: Equatable { case home, gallery, systems, assets, system(String) }
+    enum Page: Equatable { case home, gallery, systems, assets, system(String), component(String) }
     var page: Page = .home
 
     func goHome() { select(nil); page = .home }
@@ -1103,10 +1103,8 @@ final class AppModel {
         guard var p = project, !isGenerating else { return }
         p.freshSession = true
         let now = Date().timeIntervalSince1970 * 1000
-        if forget { p.historyStart = now }
-        p.messages.append(ChatMessage(role: "note", text: forget ? "Cleared: Claude starts fresh with only the current files."
-                                      : "New conversation: Claude starts fresh with the recent chat and the current files.",
-                                      at: now))
+        if forget { p.historyStart = now; p.messages = [] }
+        else { p.messages.append(ChatMessage(role: "note", text: "New conversation: Claude starts fresh with the recent chat and the current files.", at: now)) }
         project = p
         if let i = projects.firstIndex(where: { $0.id == p.id }) { projects[i] = p; Store.save(p) }   // not an edit: keep its date
     }
@@ -1269,6 +1267,7 @@ final class AppModel {
                 endRun(run)
                 run.runner = nil
                 if let no, selectedID == pid, let idx = projects.first(where: { $0.id == pid })?.index(ofNumber: no) { show(version: idx) }
+                if no != nil { noteComponents(pid) }
                 if let no { onDone?(no) }
                 let stopped = out.stop == "interrupted"
                 if !stopped {
@@ -2281,6 +2280,27 @@ final class AppModel {
     var editState = ""
     var editPhoneOnly = false
     var layers: [LayerNode] = []
+    /// Name of the component just saved to the library (shown on the Edit panel's button for a moment).
+    var savedComponent: String?
+    /// The library component open in its own workspace.
+    var openComponentID: String? {
+        didSet {
+            guard let id = openComponentID, let a = assets.asset(id) else { return }
+            let chat = assets.fileURL(a).deletingLastPathComponent().appendingPathComponent("chat.json")
+            componentSession = componentSessions[id] ?? ComponentSession(chat: chat)
+            componentSessions[id] = componentSession
+        }
+    }
+    var componentSession = ComponentSession()
+    /// Kept while the app runs, so mode, unsaved changes and undo survive leaving a component.
+    @ObservationIgnored private var componentSessions: [String: ComponentSession] = [:]
+    /// Library assets saved from elements of designs, by "design|selector".
+    var componentAssets: [String: String] = [:]
+    var componentKey: String?
+    /// The component a save overwrites (nil: it becomes a new one).
+    var componentTarget: String?
+    /// A save was asked for and not yet answered: replayed old commands must not save again.
+    var componentPending = false
     var undoStack: [EditSnapshot] = []
     var redoStack: [EditSnapshot] = []
     @ObservationIgnored var historyScope = ""
@@ -2301,7 +2321,7 @@ final class AppModel {
         if previewCommands.count > 20 { previewCommands.removeFirst(previewCommands.count - 20) }
     }
 
-    private func jsString(_ s: String) -> String {
+    func jsString(_ s: String) -> String {
         (try? JSONSerialization.data(withJSONObject: s, options: .fragmentsAllowed)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
     }
 

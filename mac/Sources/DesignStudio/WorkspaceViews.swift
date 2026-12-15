@@ -83,7 +83,7 @@ struct AccentSegmented<Value: Hashable>: View {
                         if titled && (on || !titleSelectedOnly) { Text(item.help).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize() }
                     }
                         .font(.system(size: 14))
-                        .foregroundStyle(on ? Color.white : Color.secondary)
+                        .foregroundStyle(on ? Color.onAccent : Color.secondary)
                         .padding(.horizontal, titled ? 14 : 0)
                         .frame(minWidth: 42, minHeight: Self.height, maxHeight: Self.height)
                         .frame(width: on ? selectedWidth : nil)
@@ -321,9 +321,10 @@ struct DesignToolbar: ToolbarContent {
         if #available(macOS 26.0, *) { ToolbarSpacer(.fixed) }
         ToolbarItem {
           HStack(spacing: 12) {
-            PresentButton().disabled(!hasDesign)
+            PresentButton().disabled(!hasDesign).opacity(hasDesign ? 1 : 0.35)
             ExportButton()
                 .disabled(!hasDesign || model.exporting != nil)
+                .opacity(hasDesign ? 1 : 0.35)
           }
           .padding(.horizontal, 8)
           .buttonStyle(.borderless)

@@ -23,7 +23,11 @@ struct ContentView: View {
                 NavigationSplitView(columnVisibility: $columns) {
                     sidebar
                 } detail: {
-                    detail.overlay { remoteCover }
+                    VStack(spacing: 0) {
+                        Divider()   // the line under the toolbar, also in full screen where the system draws none
+                        detail
+                    }
+                    .overlay { remoteCover }
                 }
             }
         }
@@ -74,6 +78,8 @@ struct ContentView: View {
     @ViewBuilder private var detail: some View {
         if model.page == .gallery || model.page == .systems || model.page == .assets {
             LibraryView()
+        } else if case .component(let id) = model.page, model.assets.asset(id) != nil {
+            ComponentScreen(id: id)
         } else if case .system(let id) = model.page, model.systems.doc(id) != nil {
             SystemEditorView(systemID: id)
         } else {

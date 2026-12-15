@@ -133,8 +133,8 @@ struct SidebarView: View {
     /// The list ends where the footer begins, so nothing scrolls underneath it and both sit on the same sidebar background.
     var body: some View {
         VStack(spacing: 0) {
-            searchField
             sidebarList
+                .safeAreaInset(edge: .top, spacing: 0) { searchField }   // inside the list's column, so the sidebar background runs up behind the toolbar
                 .mask {   // rows fade out at the bottom instead of being cut off hard
                     VStack(spacing: 0) {
                         Rectangle()
@@ -202,9 +202,6 @@ struct SidebarView: View {
             TextField("Name", text: $newFolderTitle)
             Button("Create") { model.createFolder(named: newFolderTitle, adding: newFolderFor) }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(newFolderFor == nil ? "A project groups designs, like an app with its landing page, flyer and deck."
-                                     : "The design moves into the new project.")
         }
         .confirmationDialog("Delete project “\(deletingFolder?.name ?? "")”?",
                             isPresented: Binding(get: { deletingFolder != nil }, set: { if !$0 { deletingFolder = nil } })) {

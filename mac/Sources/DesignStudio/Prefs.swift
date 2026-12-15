@@ -116,6 +116,13 @@ let accentChoices: [(id: String, name: String, hex: String?)] = [
 ]
 
 extension Color {
+    /// Text and icons drawn on the accent colour: white, or near-black on a light accent such as Yellow.
+    static var onAccent: Color {
+        guard let c = CSSColor.parse(Prefs.accentHex).flatMap({ $0.usingColorSpace(.sRGB) }), Prefs.accentHex != "system" else { return .white }
+        func lin(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        let l = 0.2126 * lin(c.redComponent) + 0.7152 * lin(c.greenComponent) + 0.0722 * lin(c.blueComponent)
+        return l > 0.55 ? Color(white: 0.1) : .white
+    }
     /// The app's accent: the macOS accent, or the colour chosen in Settings.
     static var appAccent: Color {
         let h = Prefs.accentHex

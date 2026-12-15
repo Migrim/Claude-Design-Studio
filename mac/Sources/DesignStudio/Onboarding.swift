@@ -205,7 +205,7 @@ private struct WelcomeButton: ButtonStyle {
         var body: some View {
             configuration.label
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(primary ? Color.white : Color.secondary)
+                .foregroundStyle(primary ? Color.onAccent : Color.secondary)
                 .padding(.horizontal, primary ? 20 : 14).frame(height: 34)
                 .background(Capsule().fill(primary ? Color.appAccent : Color.primary.opacity(hover ? 0.08 : 0)))
                 .brightness(primary && hover ? 0.06 : 0)

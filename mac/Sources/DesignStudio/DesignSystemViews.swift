@@ -11,6 +11,7 @@ struct LibraryView: View {
     @State private var tab: Tab = .recent
     @State private var typeFilter: Kind? = nil
     @AppStorage("librarySort") private var sort = "recent"
+    @AppStorage("libraryThumb") private var thumb = 250.0
     @State private var selecting = false
     @State private var selected: Set<String> = []
     @State private var confirmDelete: [Item] = []
@@ -40,6 +41,10 @@ struct LibraryView: View {
             case .system: Image(systemName: "slider.horizontal.3")
             case .object3D, .shader: Image(systemName: symbol)
             }
+        }
+        @ViewBuilder var menuIcon: some View {
+            if let type = DesignType.allCases.first(where: { Kind($0) == self }) { Image(nsImage: TypeIcons.nsImage(type, size: 15, color: .labelColor)) }
+            else { icon }
         }
         init(_ project: Project) {
             switch project.ownKind {
@@ -122,15 +127,17 @@ struct LibraryView: View {
                     }
                     .frame(maxWidth: .infinity).padding(.top, 120)
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 360), spacing: 22, alignment: .top)],
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: thumb, maximum: thumb * 1.45), spacing: 22, alignment: .top)],
                               alignment: .leading, spacing: 26) {
                         ForEach(list) { item in
                             LibraryCard(item: item, selecting: selecting, isSelected: selected.contains(item.id)) {
                                 if selecting { toggle(item) } else { open(item) }
                             }
+                            .marqueeItem(item.id)
                             .contextMenu { contextMenu(for: item) }
                         }
                     }
+                    .marqueeSelect(selecting: $selecting, selection: $selected)
                     .padding(.horizontal, 28).padding(.top, 22).padding(.bottom, selecting ? 96 : 28)
                 }
             }
@@ -164,10 +171,12 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var controls: some View {
+        do {
         Button { selecting.toggle(); if !selecting { selected = [] } } label: {
             Label("Select", systemImage: selecting ? "checkmark.circle.fill" : "checkmark.circle").labelStyle(.titleAndIcon)
         }
         .help("Select several items")
+        ThumbSizeButton()
         if tab == .assets {
             AssetHeaderControls(folder: $assetFolder, editing: $assetEditing)
         } else {
@@ -178,7 +187,7 @@ struct LibraryView: View {
                 Divider()
                 ForEach(Kind.allCases, id: \.self) { k in
                     Button { typeFilter = k } label: {
-                        Label { Text(k.rawValue) } icon: { if typeFilter == k { Image(systemName: "checkmark") } else { k.icon } }
+                        Label { Text(k.rawValue) } icon: { if typeFilter == k { Image(systemName: "checkmark") } else { k.menuIcon } }
                     }
                 }
             } label: {
@@ -199,6 +208,7 @@ struct LibraryView: View {
                 Label("More", systemImage: "ellipsis")
             }
             .menuIndicator(.hidden)
+        }
         }
     }
 
@@ -648,5 +658,115 @@ struct GlassPillButton: View {
         .buttonStyle(.plain)
         .glassPill()
         .opacity(enabled ? 1 : 0.45)
+    }
+}
+
+// MARK: - Drag-to-select and thumbnail size
+
+private struct MarqueeFramesKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) { value.merge(nextValue()) { $1 } }
+}
+
+extension View {
+    /// Registers this card's frame so a drag-selection can hit it.
+    func marqueeItem(_ id: String) -> some View {
+        background(GeometryReader { g in Color.clear.preference(key: MarqueeFramesKey.self, value: [id: g.frame(in: .named("marquee"))]) })
+    }
+    /// Hold and drag on the grid to rubber-band select cards (turns selection mode on).
+    func marqueeSelect(selecting: Binding<Bool>, selection: Binding<Set<String>>) -> some View {
+        modifier(MarqueeSelect(selecting: selecting, selection: selection))
+    }
+}
+
+/// Finds the content's own spot in AppKit, to scroll the enclosing scroll view while a drag-selection reaches its edge.
+private struct MarqueeAnchor: NSViewRepresentable {
+    @Binding var view: NSView?
+    func makeNSView(context: Context) -> NSView { let v = NSView(); DispatchQueue.main.async { view = v }; return v }
+    func updateNSView(_ v: NSView, context: Context) {}
+}
+
+private struct MarqueeSelect: ViewModifier {
+    @Binding var selecting: Bool
+    @Binding var selection: Set<String>
+    @State private var frames: [String: CGRect] = [:]
+    @State private var rect: CGRect?
+    @State private var base: Set<String> = []
+    @State private var start: CGPoint?
+    @State private var anchor: NSView?
+    @State private var ticker: Timer?
+
+    func body(content: Content) -> some View {
+        content
+            .coordinateSpace(name: "marquee")
+            .background { MarqueeAnchor(view: $anchor) }
+            .onPreferenceChange(MarqueeFramesKey.self) { frames = $0 }
+            .overlay {
+                if let r = rect {
+                    RoundedRectangle(cornerRadius: 4).fill(Color.appAccent.opacity(0.12))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.appAccent.opacity(0.7), lineWidth: 1))
+                        .frame(width: r.width, height: r.height).position(x: r.midX, y: r.midY)
+                        .allowsHitTesting(false)
+                }
+            }
+            .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("marquee"))
+                .onChanged { v in
+                    if start == nil {
+                        start = v.startLocation
+                        base = NSEvent.modifierFlags.contains(.shift) ? selection : []
+                        ticker = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { _ in MainActor.assumeIsolated { tick() } }
+                    }
+                    update(to: v.location)
+                }
+                .onEnded { _ in
+                    ticker?.invalidate(); ticker = nil
+                    start = nil; rect = nil
+                })
+            .onDisappear { ticker?.invalidate(); ticker = nil }
+    }
+
+    private func update(to p: CGPoint) {
+        guard let s = start else { return }
+        let r = CGRect(x: min(s.x, p.x), y: min(s.y, p.y), width: abs(p.x - s.x), height: abs(p.y - s.y))
+        rect = r
+        if !selecting { selecting = true }
+        selection = base.union(frames.filter { $0.value.intersects(r) }.keys)
+    }
+
+    /// While the pointer is held near the top or bottom edge, scrolls that way and grows the box with it.
+    private func tick() {
+        guard start != nil, let anchor, let window = anchor.window, let clip = anchor.enclosingScrollView?.contentView,
+              let doc = clip.documentView else { return }
+        let inClip = clip.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        let h = clip.bounds.height, edge: CGFloat = 48
+        let top = clip.isFlipped ? inClip.y - clip.bounds.minY : clip.bounds.maxY - inClip.y   // distance below the visible top
+        var dy: CGFloat = 0
+        if top < edge { dy = -(edge - top) / edge * 18 } else if top > h - edge { dy = (top - (h - edge)) / edge * 18 }
+        if dy != 0 {
+            let maxY = max(0, doc.bounds.height - h)
+            let step = clip.isFlipped ? dy : -dy
+            let y = min(max(clip.bounds.origin.y + step, 0), maxY)
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+            anchor.enclosingScrollView?.reflectScrolledClipView(clip)
+        }
+        let local = anchor.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        update(to: CGPoint(x: local.x, y: anchor.isFlipped ? local.y : anchor.bounds.height - local.y))
+    }
+}
+
+/// Toolbar button with a slider for the thumbnail size.
+struct ThumbSizeButton: View {
+    @AppStorage("libraryThumb") private var thumb = 250.0
+    @State private var open = false
+    var body: some View {
+        Button { open.toggle() } label: { Label("Size", systemImage: "square.grid.2x2") }
+            .help("Thumbnail size")
+            .popover(isPresented: $open) {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.grid.3x3").foregroundStyle(.secondary)
+                    Slider(value: $thumb, in: 140...480).frame(width: 160)
+                    Image(systemName: "square.grid.2x2").foregroundStyle(.secondary)
+                }.padding(14)
+            }
     }
 }

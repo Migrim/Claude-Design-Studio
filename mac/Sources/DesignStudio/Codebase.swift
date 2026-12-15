@@ -866,7 +866,7 @@ struct SheetButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .foregroundStyle(prominent ? Color.onAccent : Color.primary)
             .padding(.horizontal, 14).frame(height: 32)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(prominent ? Color.appAccent : Color.primary.opacity(0.07)))

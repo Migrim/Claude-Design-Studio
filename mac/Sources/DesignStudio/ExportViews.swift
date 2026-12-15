@@ -48,7 +48,7 @@ struct ExportButton: View {
                 ForEach(tabs, id: \.self) { name in
                     Button { tab = name } label: {
                         Text(name).font(.system(size: 11.5, weight: .medium)).lineLimit(1).fixedSize()
-                            .foregroundStyle(tab == name ? Color.white : Color.secondary)
+                            .foregroundStyle(tab == name ? Color.onAccent : Color.secondary)
                             .padding(.horizontal, 11).padding(.vertical, 5)
                             .background(Capsule().fill(tab == name ? Color.appAccent : .clear))
                             .contentShape(Capsule())

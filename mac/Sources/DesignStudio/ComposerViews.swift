@@ -131,13 +131,22 @@ struct ComposerView: View {
                 }
 
             // Shrinks gracefully: full labels → shorter labels → icons only, so it always fits the column.
-            ViewThatFits(in: .horizontal) {
-                bottomRow(pill: .full, model: .full)
-                bottomRow(pill: .full, model: .short)
-                bottomRow(pill: .short, model: .short)
-                bottomRow(pill: .icon, model: .short)
-                bottomRow(pill: .icon, model: .icon)
-            }
+            // Only the first row that fits is shown. Each row's width is measured off-screen once, so resizing the column
+            // (or sliding a panel) compares two numbers instead of re-measuring five layouts on every frame.
+            let fit = rowWidths.count == Self.rowSizes.count ? (rowWidths.firstIndex { $0 <= rowSpace + 0.5 } ?? Self.rowSizes.count - 1) : 0
+            bottomRow(pill: Self.rowSizes[fit].0, model: Self.rowSizes[fit].1)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowSpace = $0 }
+                .background(alignment: .topLeading) {
+                    ForEach(Self.rowSizes.indices, id: \.self) { i in
+                        bottomRow(pill: Self.rowSizes[i].0, model: Self.rowSizes[i].1)
+                            .fixedSize()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+                                if rowWidths.count != Self.rowSizes.count { rowWidths = Array(repeating: 0, count: Self.rowSizes.count) }
+                                if abs(rowWidths[i] - w) > 0.5 { rowWidths[i] = w }
+                            }
+                            .hidden().frame(height: 0).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
         }
         .promptBox(focused: focused, dropping: dropping)
         .onDrop(of: [.image, .fileURL], isTargeted: $dropping) { model.handleImageDrop($0) }
@@ -145,6 +154,10 @@ struct ComposerView: View {
     }
 
     enum LabelSize { case full, short, icon }
+    /// Widest to narrowest: full labels → shorter labels → icons only.
+    private static let rowSizes: [(LabelSize, LabelSize)] = [(.full, .full), (.full, .short), (.short, .short), (.icon, .short), (.icon, .icon)]
+    @State private var rowWidths: [CGFloat] = []
+    @State private var rowSpace: CGFloat = 0
 
     @ViewBuilder
     private func bottomRow(pill: LabelSize, model size: LabelSize) -> some View {
@@ -154,20 +167,13 @@ struct ComposerView: View {
             DesignSystemPill(compact: pill != .full)
             AssetsPill(compact: pill == .icon)
             PlanFirstToggle(compact: pill == .icon)
-            if model.project == nil {
+            if model.project == nil && model.openComponentID == nil {
                 DesignTypePill(compact: pill == .icon)
                 VariationsPill(compact: pill == .icon)
             }
             Spacer(minLength: 4)
             if model.project != nil { ContextMeter(compact: size != .full) }
-            Menu {
-                Picker("Model", selection: $model.model) {
-                    ForEach(modelOptions, id: \.id) { Text($0.label).tag($0.id) }
-                }
-                Picker("Effort", selection: $model.effort) {
-                    ForEach(effortOptions, id: \.id) { Text($0.label).tag($0.id) }
-                }
-            } label: {
+            ModelMenu(model: $model.model, effort: $model.effort) {
                 let m = modelOptions.first { $0.id == model.model }?.label ?? ""
                 let e = effortOptions.first { $0.id == model.effort }?.label ?? ""
                 switch size {
@@ -176,17 +182,12 @@ struct ComposerView: View {
                 case .icon: Image(systemName: "cpu")
                 }
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(size == .icon ? .hidden : .visible)
-            .fixedSize()
-            .foregroundStyle(.secondary)
-            .help("Model & effort")
 
             if model.isGenerating && model.canSteer && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button { onSend() } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.onAccent)
                         .frame(width: 26, height: 26)
                         .background(Circle().fill(Color.appAccent))
                 }
@@ -199,7 +200,7 @@ struct ComposerView: View {
                     } else {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(sendEnabled ? Color.onAccent : Color.white)
                             .frame(width: 26, height: 26)
                             .background(Circle().fill(sendEnabled ? Color.appAccent : Color.secondary.opacity(0.35)))
                     }
@@ -362,7 +363,7 @@ struct VersionsList: View {
         return HStack(alignment: .top, spacing: 10) {
             Text("\(no)")
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .foregroundStyle(current ? Color.white : Color.secondary)
+                .foregroundStyle(current ? Color.onAccent : Color.secondary)
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(current ? Color.appAccent : Color.primary.opacity(0.07)))
             VStack(alignment: .leading, spacing: 2) {

@@ -15,7 +15,21 @@ let editCanvasJS = """
     'margin-top': (v, dx, dy) => v - dy, 'margin-bottom': (v, dx, dy) => v + dy,
     'margin-left': (v, dx, dy) => v - dx, 'margin-right': (v, dx, dy) => v + dx,
   };
-  let drag = null, held = null, tip = null;
+  let drag = null, held = null, tip = null, guideLayer = null;
+  const drawGuides = (list) => {
+    if (!list.length) { guideLayer?.remove(); guideLayer = null; return; }
+    if (!guideLayer || !guideLayer.isConnected) { guideLayer = document.createElement('div'); guideLayer.setAttribute('data-lds-ui', ''); document.documentElement.appendChild(guideLayer); }
+    guideLayer.innerHTML = list.map(g => g.x !== undefined
+      ? `<div style="position:fixed;pointer-events:none;z-index:2147483646;left:${g.x}px;top:0;bottom:0;width:1px;background:#ff3b7f"></div>`
+      : `<div style="position:fixed;pointer-events:none;z-index:2147483646;top:${g.y}px;left:0;right:0;height:1px;background:#ff3b7f"></div>`).join('');
+  };
+  // Edges and centres other elements offer to snap to: siblings, and the parent's own edges and middle.
+  const candidates = (el) => {
+    const x = [], y = [], par = el.parentElement;
+    const add = (r) => { x.push(r.left, r.right, r.left + r.width / 2); y.push(r.top, r.bottom, r.top + r.height / 2); };
+    if (par) { [...par.children].forEach(k => { if (k !== el && !k.hasAttribute('data-lds-ui')) add(k.getBoundingClientRect()); }); add(par.getBoundingClientRect()); }
+    return { x, y };
+  };
   const showTip = (text, x, y) => {
     if (!tip || !tip.isConnected) {
       tip = document.createElement('div'); tip.setAttribute('data-lds-ui', '');
@@ -32,13 +46,20 @@ let editCanvasJS = """
     drag.moved = true;
     window.__ldsFade?.();
     const names = drag.kind === 'size' ? ['width', 'height'] : [drag.kind];
-    drag.props = {};
+    drag.props = {}; const guides = [];
     for (const p of names) {
       let v = Math.round(KINDS[p](drag.start[p], dx, dy));
       if (!p.startsWith('margin')) v = Math.max(0, v);
+      if ((p === 'width' || p === 'height') && !e.shiftKey) {   // snap the moving edge to nearby edges and centres; ⇧ turns it off
+        const horiz = p === 'width', at = horiz ? drag.rect.left : drag.rect.top, pad = horiz ? drag.start['padding-left'] + drag.start['padding-right'] : drag.start['padding-top'] + drag.start['padding-bottom'];
+        const box = getComputedStyle(drag.el).boxSizing === 'border-box' ? 0 : pad;
+        const edge = at + v + box, near = drag.cands[horiz ? 'x' : 'y'].reduce((b, c) => Math.abs(c - edge) < Math.abs(b - edge) ? c : b, Infinity);
+        if (Math.abs(near - edge) <= 6) { v = Math.max(0, Math.round(near - at - box)); guides.push(horiz ? { x: near } : { y: near }); }
+      }
       drag.props[p] = v + 'px';
       drag.el.style.setProperty(p, v + 'px', 'important');
     }
+    drawGuides(guides);
     showTip(Object.entries(drag.props).map(([k, v]) => k + ' ' + v).join('  '), e.clientX, e.clientY);
     window.__ldsRedraw();
   };
@@ -46,7 +67,7 @@ let editCanvasJS = """
     if (!drag) return;
     e.preventDefault(); e.stopPropagation();
     removeEventListener('mousemove', move, true); removeEventListener('mouseup', up, true);
-    const d = drag; drag = null; tip?.remove();
+    const d = drag; drag = null; tip?.remove(); drawGuides([]);
     window.__ldsDragging = false;
     window.__ldsDragged = true; setTimeout(() => { window.__ldsDragged = false; }, 50);   // swallow the click that follows
     if (!d.moved) return;
@@ -66,7 +87,7 @@ let editCanvasJS = """
     window.__ldsDragDone();
     const cs = getComputedStyle(el), start = {};
     for (const p of Object.keys(KINDS)) if (p !== 'size') start[p] = px(cs, p === 'border-radius' ? 'border-top-left-radius' : p);
-    drag = { kind, el, start, x: e.clientX, y: e.clientY, style: el.getAttribute('style'), props: {}, moved: false };
+    drag = { kind, el, start, rect: el.getBoundingClientRect(), cands: candidates(el), x: e.clientX, y: e.clientY, style: el.getAttribute('style'), props: {}, moved: false };
     window.__ldsDragging = true;
     addEventListener('mousemove', move, true); addEventListener('mouseup', up, true);
   };
@@ -164,6 +185,50 @@ let editCanvasJS = """
     };
     [...(document.body?.children || [])].forEach(k => walk(k, 0));
     window.webkit.messageHandlers.lds.postMessage({ tree: out });
+  };
+  // The selected element as a standalone component: its markup and only the CSS that applies to it.
+  // Where an element is in the page's source: its number among the elements of its kind.
+  window.__ldsPlace = (el) => ({ tag: el.tagName.toLowerCase(), at: [...document.getElementsByTagName(el.tagName)].filter(n => !n.closest('[data-lds-ui]')).indexOf(el),
+    cls: el.getAttribute('class') || '', id: el.id || '' });
+  window.__ldsComponent = (sel) => {
+    let el = null; try { el = document.querySelector(sel); } catch (e) {}
+    if (!el) return;
+    const kids = [el, ...el.querySelectorAll('*')];
+    const hit = (txt) => { try { return kids.some(k => k.matches(txt)); } catch (e) { return false; } };
+    const globalSel = /^(:root|html|body|\\*|::?(before|after)|\\*::?(before|after))$/;
+    const out = [], names = new Set(), vars = [];
+    const walk = (rules, wrap) => {
+      for (const r of rules) {
+        if (r.type === 1) {
+          const parts = r.selectorText.split(',').map(x => x.trim());
+          const keep = parts.filter(x => globalSel.test(x) || hit(x.replace(/::?(before|after|hover|focus|active|focus-visible|focus-within|placeholder|selection)\\b/g, '')));
+          // Page-wide rules (body, html, :root) bring only variables, type and colour, never layout, so the component keeps its size.
+          const pageWide = keep.some(x => /^(:root|html|body)$/.test(x));
+          let css = r.style.cssText;
+          if (pageWide) css = [...r.style].filter(n => /^(--|font|line-height$|color$)/.test(n)).map(n => n + ': ' + r.style.getPropertyValue(n) + ';').join(' ');
+          if (keep.length && css) { out.push(wrap(keep.join(', ') + ' { ' + css + ' }')); const m = r.style.cssText.match(/animation(?:-name)?:\\s*([\\w-]+)/); if (m) names.add(m[1]); }
+        } else if (r.type === 4 || r.type === 12) {
+          const inner = []; walk(r.cssRules, (t) => { inner.push(t); return t; });
+          if (inner.length) out.push((r.type === 4 ? '@media ' + r.conditionText : '@supports ' + r.conditionText) + ' {\\n' + inner.join('\\n') + '\\n}');
+        } else if (r.type === 5) out.push(r.cssText);
+      }
+    };
+    for (const sheet of document.styleSheets) {
+      if (sheet.ownerNode && sheet.ownerNode.hasAttribute && sheet.ownerNode.hasAttribute('data-lds-ui')) continue;
+      let rules; try { rules = sheet.cssRules; } catch (e) { continue; }
+      walk(rules, (t) => t);
+    }
+    for (const sheet of document.styleSheets) {
+      let rules; try { rules = sheet.cssRules; } catch (e) { continue; }
+      for (const r of rules) if (r.type === 7 && names.has(r.name)) out.push(r.cssText);
+    }
+    const c = el.cloneNode(true);
+    // A block keeps the width it had in the design (its parent decided it there), so it isn't stretched across the library.
+    const rect = el.getBoundingClientRect(), cs0 = getComputedStyle(el);
+    if (!/^inline/.test(cs0.display) && rect.width > 0) c.setAttribute('style', 'width:' + Math.round(rect.width) + 'px;max-width:100%;' + (c.getAttribute('style') || ''));
+    [c, ...c.querySelectorAll('*')].forEach(n => { [...n.attributes].forEach(a => { if (/^data-lds|^data-ds-/.test(a.name)) n.removeAttribute(a.name); }); });
+    c.setAttribute('data-component', '__ID__');
+    window.webkit.messageHandlers.lds.postMessage({ component: { html: c.outerHTML, css: out.join('\\n'), label: el.tagName.toLowerCase() + (el.id ? '#' + el.id : el.classList[0] ? '.' + el.classList[0] : ''), text: (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 28), ...window.__ldsPlace(el) } });
   };
 })();
 """

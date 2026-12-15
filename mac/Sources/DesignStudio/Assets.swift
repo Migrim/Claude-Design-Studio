@@ -44,6 +44,9 @@ struct LibraryAsset: Identifiable, Codable, Equatable, Hashable {
     var createdAt: Double
     var updatedAt: Double          // ms since 1970
     var size: Int = 0
+    /// When the file itself last changed (renaming or moving doesn't count): placed copies older than this are out of date.
+    var contentAt: Double? = nil
+    var revision: Double { contentAt ?? createdAt }
     /// Bigger than `syncLimit`: nil = stays on this Mac, true = the user chose to sync it, false = not synced.
     var syncs: Bool? = nil
 
@@ -69,6 +72,7 @@ struct AssetUse: Codable, Equatable, Hashable {
 struct AssetWire: Codable {
     var id: String, name: String, kind: AssetKind, folder: String, note: String, filename: String
     var createdAt: Double, updatedAt: Double
+    var contentAt: Double? = nil
     var data: Data
 }
 
@@ -102,6 +106,15 @@ final class AssetStore {
             (try? Data(contentsOf: d.appendingPathComponent("meta.json"))).flatMap { try? JSONDecoder().decode(LibraryAsset.self, from: $0) }
         }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        // Components restored to their first version were left with the placeholder instead of their id.
+        for a in items where a.kind == .component {
+            if let d = try? Data(contentsOf: fileURL(a)), case let fixed = linked(d, a), fixed != d { try? fixed.write(to: fileURL(a), options: .atomic) }
+        }
+    }
+
+    private func linked(_ data: Data, _ a: LibraryAsset) -> Data {
+        guard a.kind == .component, let t = String(data: data, encoding: .utf8), t.contains(#"data-component="__ID__""#) else { return data }
+        return Data(t.replacingOccurrences(of: #"data-component="__ID__""#, with: "data-component=\"\(a.id)\"").utf8)
     }
 
     private func writeMeta(_ a: LibraryAsset) {
@@ -132,7 +145,7 @@ final class AssetStore {
                              kind: kind ?? .guess(ext: ext), folder: folder, note: note, filename: file,
                              createdAt: now, updatedAt: now, size: data.count)
         try FileManager.default.createDirectory(at: dir(a.id), withIntermediateDirectories: true)
-        try data.write(to: fileURL(a), options: .atomic)
+        try linked(data, a).write(to: fileURL(a), options: .atomic)   // a saved component gets its own id at once
         writeMeta(a); put(a)
         SyncEngine.shared.noteChanged()
         return a
@@ -160,12 +173,42 @@ final class AssetStore {
     func update(_ id: String, content: Data? = nil, _ change: (inout LibraryAsset) -> Void) {
         guard var a = asset(id) else { return }
         change(&a)
-        if let content {
-            try? content.write(to: fileURL(a), options: .atomic); a.size = content.count
+        if var content {
+            content = linked(content, a)
+            if content != (try? Data(contentsOf: fileURL(a))) {
+                snapshot(a)
+                try? content.write(to: fileURL(a), options: .atomic); a.size = content.count
+                a.contentAt = Date().timeIntervalSince1970 * 1000
+            }
         }
         a.updatedAt = Date().timeIntervalSince1970 * 1000
         writeMeta(a); put(a)
         SyncEngine.shared.noteChanged()
+    }
+
+    // MARK: Versions of a text asset
+    private func historyDir(_ a: LibraryAsset) -> URL { dir(a.id).appendingPathComponent("history", isDirectory: true) }
+
+    /// Keeps the file as it is before it is replaced (the last 20).
+    private func snapshot(_ a: LibraryAsset) {
+        guard a.isText, a.size < 2_000_000, let old = try? Data(contentsOf: fileURL(a)) else { return }
+        let h = historyDir(a)
+        try? FileManager.default.createDirectory(at: h, withIntermediateDirectories: true)
+        try? old.write(to: h.appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000)).\(a.ext)"))
+        let all = versions(of: a)
+        for v in all.dropFirst(20) { try? FileManager.default.removeItem(at: v.url) }
+    }
+
+    struct Version: Identifiable { var url: URL; var date: Date; var id: String { url.lastPathComponent } }
+    /// Earlier versions of the asset's file, newest first.
+    func versions(of a: LibraryAsset) -> [Version] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: historyDir(a), includingPropertiesForKeys: nil)) ?? []
+        return files.compactMap { u in Double(u.deletingPathExtension().lastPathComponent).map { Version(url: u, date: Date(timeIntervalSince1970: $0 / 1000)) } }
+            .sorted { $0.date > $1.date }
+    }
+    func restore(_ v: Version, of id: String) {
+        guard let data = try? Data(contentsOf: v.url) else { return }
+        update(id, content: data) { _ in }
     }
 
     /// Turns cloud sync on or off for one (large) asset.
@@ -186,7 +229,7 @@ final class AssetStore {
         guard let data = try? Data(contentsOf: fileURL(a)) else { return nil }
         let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]
         return try? e.encode(AssetWire(id: a.id, name: a.name, kind: a.kind, folder: a.folder, note: a.note, filename: a.filename,
-                                       createdAt: a.createdAt, updatedAt: a.updatedAt, data: data))
+                                       createdAt: a.createdAt, updatedAt: a.updatedAt, contentAt: a.contentAt, data: data))
     }
 
     /// Writes an asset received from the cloud.
@@ -195,7 +238,7 @@ final class AssetStore {
         let id = w.id.lowercased()
         let file = Self.safeFilename(w.filename).isEmpty ? "asset" : Self.safeFilename(w.filename)
         var a = LibraryAsset(id: id, name: w.name, kind: w.kind, folder: w.folder, note: w.note, filename: file,
-                             createdAt: w.createdAt, updatedAt: w.updatedAt, size: w.data.count)
+                             createdAt: w.createdAt, updatedAt: w.updatedAt, size: w.data.count, contentAt: w.contentAt)
         a.syncs = asset(id)?.syncs ?? (a.isLarge ? true : nil)   // it came from the cloud, so it is synced
         if let old = asset(id), old.filename != file { try? FileManager.default.removeItem(at: fileURL(old)) }
         try FileManager.default.createDirectory(at: dir(id), withIntermediateDirectories: true)
@@ -234,7 +277,10 @@ final class AssetStore {
                 name = ((a.filename as NSString).deletingPathExtension) + "-\(n)." + a.ext; n += 1
             }
             used.insert(name.lowercased())
-            if a.size > 5_000_000 { try? fm.createSymbolicLink(at: root.appendingPathComponent(name), withDestinationURL: fileURL(a)) }
+            if a.kind == .component, let text = try? String(contentsOf: fileURL(a), encoding: .utf8), text.contains(";base64,") {
+                // Embedded images go beside the component as files: Claude can copy a file, but can't retype one.
+                Self.unpack(text, named: (name as NSString).deletingPathExtension, to: root, as: name)
+            } else if a.size > 5_000_000 { try? fm.createSymbolicLink(at: root.appendingPathComponent(name), withDestinationURL: fileURL(a)) }
             else { try? fm.copyItem(at: fileURL(a), to: root.appendingPathComponent(name)) }
             entries.append((a, name))
         }
@@ -246,6 +292,20 @@ final class AssetStore {
         }
         try? index.write(to: root.appendingPathComponent("INDEX.md"), atomically: true, encoding: .utf8)
         return Staged(dir: root, entries: entries)
+    }
+
+    private static func unpack(_ source: String, named base: String, to root: URL, as name: String) {
+        var text = source, n = 0
+        while let r = text.range(of: #"data:image/[\w+.-]+;base64,[A-Za-z0-9+/=]{2000,}"#, options: .regularExpression) {
+            let uri = text[r]
+            guard let comma = uri.firstIndex(of: ","), let data = Data(base64Encoded: String(uri[uri.index(after: comma)...])) else { break }
+            n += 1
+            let kind = String(uri.dropFirst("data:image/".count).prefix { $0 != ";" && $0 != "+" })
+            let file = "\(base.replacingOccurrences(of: " ", with: "-"))-image\(n).\(kind == "jpeg" ? "jpg" : kind)"
+            try? data.write(to: root.appendingPathComponent(file))
+            text.replaceSubrange(r, with: file)
+        }
+        try? text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
     }
 }
 
@@ -266,6 +326,7 @@ extension Prompting {
         - Copy what you use into your working folder (Read + Write, or cp in the shell) and reference it with a relative path, for example assets/\(s.entries.first?.path ?? "file"). Never link to the asset folder and never change it. Files over 2 MB are not saved with the design, so don't copy larger ones unless needed.
         - Large images (several MB, or far bigger than the design shows them): never put the original into the design. Make a smaller copy for it, e.g. with `sips -Z 1600 in.png --out assets/name.png` in the shell.
         - Fonts: copy the file and load it with @font-face and a relative url().
+        - Components saved from designs carry data-component="<asset id>" on their root. When you place one, keep that attribute exactly as it is and merge its <style> rules into the page's stylesheet. Image files a component names sit beside it: copy them too and point to the copies.
         - Text assets (ASCII art, snippets, components): read the file and put its content in the page; keep it exactly as it is, spacing included.
         - Letter fonts (files ending in .glyphs.json) are ASCII-art fonts: "glyphs" maps each character to its lines, all as tall as "height". To set a word, put the letters side by side, row by row, with "spacing" spaces between them, in a <pre> with a monospace font and no extra line spacing. Keep their characters exactly. Use only characters the font has.
         - Don't use assets that aren't listed here.
@@ -448,46 +509,20 @@ extension AppModel {
         }
     }
 
-    func openAssets() { select(nil); page = .assets }
+    func openAssets() { select(nil); openComponentID = nil; page = .assets }
+    func openComponent(_ id: String) { select(nil); openComponentID = id; page = .component(id) }
 }
 
-/// Composer menu: the assets the next requests use.
+/// Composer button: the assets the next requests use, picked by looking at them.
 struct AssetsPill: View {
     @Environment(AppModel.self) private var model
     var compact = false
+    @State private var open = false
 
     var body: some View {
-        let store = model.assets
-        let use = model.composerAssetUse
-        let count = store.resolve(use).count
+        let count = model.assets.resolve(model.composerAssetUse).count
         let on = count > 0
-        Menu {
-            if store.items.isEmpty {
-                Text("No assets yet")
-            } else {
-                Toggle("Whole library (\(store.items.count))", isOn: Binding(get: { use.all }, set: { v in var u = use; u.all = v; model.composerAssetUse = u }))
-                if !store.folders.isEmpty {
-                    Menu("Folders") {
-                        ForEach(store.folders, id: \.self) { f in
-                            Toggle("\(f) (\(store.items.filter { $0.folder == f }.count))", isOn: Binding(
-                                get: { use.folders.contains(f) },
-                                set: { v in var u = use; u.folders.removeAll { $0 == f }; if v { u.folders.append(f) }; model.composerAssetUse = u }))
-                        }
-                    }
-                }
-                Menu("Single assets") {
-                    ForEach(store.items) { a in
-                        Toggle(isOn: Binding(get: { use.ids.contains(a.id) },
-                                             set: { v in var u = use; u.ids.removeAll { $0 == a.id }; if v { u.ids.append(a.id) }; model.composerAssetUse = u })) {
-                            Label(a.name, systemImage: a.kind.symbol)
-                        }
-                    }
-                }
-                if !use.isEmpty { Button("Use none") { model.composerAssetUse = AssetUse() } }
-            }
-            Divider()
-            Button("Manage Assets…") { model.openAssets() }
-        } label: {
+        Button { open.toggle() } label: {
             HStack(spacing: 5) {
                 Image(systemName: on ? "photo.stack.fill" : "photo.stack").font(.system(size: 11))
                 if !compact {
@@ -496,11 +531,12 @@ struct AssetsPill: View {
             }
             .foregroundStyle(on ? Color.appAccent : Color.secondary)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .fixedSize()
         .padding(.horizontal, 8).frame(height: 22)
         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(on ? Color.appAccent.opacity(0.13) : Color.primary.opacity(0.05)))
+        // Hung on the icon, which stays put while the label next to it changes with each pick.
+        .popover(isPresented: $open, attachmentAnchor: .rect(.rect(CGRect(x: 0, y: 0, width: 30, height: 22))), arrowEdge: .top) { AssetPicker(open: $open) }
         .help(on ? "Claude uses \(count) asset\(count == 1 ? "" : "s") from your library" : "Fonts, images and snippets from your library")
     }
 }
@@ -536,6 +572,7 @@ struct AssetHeaderControls: View {
 }
 
 struct AssetLibraryView: View {
+    @AppStorage("libraryThumb") private var thumb = 250.0
     @Environment(AppModel.self) private var model
     var query: String
     @Binding var folder: String?
@@ -610,13 +647,18 @@ struct AssetLibraryView: View {
         }
     }
 
+    private func openAsset(_ a: LibraryAsset) {
+        if a.kind == .component && a.ext == "html" { model.openComponent(a.id) } else { editing = .detail(a.id) }
+    }
+
     private func cards(_ list: [LibraryAsset]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 200, maximum: 280), spacing: 22, alignment: .top)], alignment: .leading, spacing: 28) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: thumb * 0.8, maximum: thumb * 1.12), spacing: 22, alignment: .top)], alignment: .leading, spacing: 28) {
             ForEach(list) { a in
                 AssetLibraryCard(asset: a, selected: selection.contains(a.id), selecting: selecting,
-                                 open: { if selecting { toggleSelect(a.id) } else { editing = .detail(a.id) } })
+                                 open: { if selecting { toggleSelect(a.id) } else { openAsset(a) } })
+                    .marqueeItem(a.id)
                     .contextMenu {
-                        Button("Open") { editing = .detail(a.id) }
+                        Button("Open") { openAsset(a) }
                         moveMenu(selecting && selection.contains(a.id) ? selection : [a.id])
                         Button("Rename") { model.assets.renamingID = a.id }
                         Button("Edit…") { edit(a) }
@@ -641,12 +683,12 @@ struct AssetLibraryView: View {
     }
 
     @ViewBuilder private func moveMenu(_ ids: Set<String>) -> some View {
-        Menu("Move to Folder") {
+        Menu {
             ForEach(model.assets.folders, id: \.self) { f in Button(f) { move(ids, to: f) } }
             if !model.assets.folders.isEmpty { Divider() }
             Button("New Folder…") { selection = ids; newFolderName = ""; askingNewFolder = true }
             Button("No Folder") { move(ids, to: "") }
-        }
+        } label: { Label("Move to Folder", systemImage: "folder").labelStyle(.titleAndIcon) }
     }
 
     /// Same floating glass buttons as the other Library tabs.
@@ -657,7 +699,8 @@ struct AssetLibraryView: View {
             GlassPillButton(title: "Select All", symbol: "checkmark.circle") { selection = Set(shown.map(\.id)) }
             moveMenu(selection)
                 .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                .font(.system(size: 13, weight: .medium)).padding(.horizontal, 16).frame(height: 36).fixedSize().glassPill()
+                .font(.system(size: 13, weight: .medium)).foregroundStyle(Color.primary).tint(.primary)
+                .padding(.horizontal, 16).frame(height: 36).fixedSize().glassPill()
                 .disabled(selection.isEmpty).opacity(selection.isEmpty ? 0.45 : 1)
             GlassPillButton(title: "Delete", symbol: "trash", destructive: true) {
                 for id in selection { model.assets.delete(id) }; selection = []; selecting = false
@@ -698,6 +741,7 @@ struct AssetLibraryView: View {
                         }
                     }
                     .padding(.horizontal, 28).padding(.bottom, selecting ? 96 : 28)
+                    .marqueeSelect(selecting: $selecting, selection: $selection)
                 }
             }
         }
@@ -844,17 +888,132 @@ private struct LargeAssetPopover: View {
     }
 }
 
-private struct AssetPreview: View {
+/// Every asset as a picture: click to use it, click again to drop it.
+private struct AssetPicker: View {
+    @Environment(AppModel.self) private var model
+    @Binding var open: Bool
+    @State private var search = ""
+    @State private var folder: String?
+
+    var body: some View {
+        let store = model.assets
+        let use = model.composerAssetUse
+        let chosen = Set(store.resolve(use).map(\.id))
+        let shown = store.items.filter {
+            (folder == nil || $0.folder == folder) && (search.isEmpty || "\($0.name) \($0.note)".localizedCaseInsensitiveContains(search))
+        }
+        VStack(spacing: 10) {
+            if !store.items.isEmpty {
+                TextField("Search", text: $search).textFieldStyle(.roundedBorder)
+                if !store.folders.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            chip("All", nil)
+                            ForEach(store.folders, id: \.self) { chip($0, $0) }
+                        }
+                    }
+                }
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 10)], spacing: 10) {
+                        ForEach(shown) { a in
+                            card(a, on: chosen.contains(a.id)) { toggle(a.id, chosen) }
+                                .overlay(alignment: .topLeading) {
+                                    // Straight into the open design, without asking Claude.
+                                    if model.project?.versions.isEmpty == false, a.kind == .component || a.kind == .image {
+                                        Button { open = false; model.insertAsset(a) } label: {
+                                            Label("Insert", systemImage: "plus").font(.system(size: 10.5, weight: .semibold))
+                                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                                .background(Color.appAccent, in: Capsule()).foregroundStyle(Color.onAccent)
+                                        }
+                                        .buttonStyle(.plain).padding(5)
+                                        .help("Add to the page now")
+                                    }
+                                }
+                        }
+                    }
+                    .padding(2)
+                }
+                .frame(height: 300)
+            } else {
+                Text("No assets yet").foregroundStyle(.secondary).padding(.vertical, 20)
+            }
+            HStack {
+                if !chosen.isEmpty { Button("Clear") { model.composerAssetUse = AssetUse() } }
+                if !shown.isEmpty, !shown.allSatisfy({ chosen.contains($0.id) }) {
+                    Button("Select all") {
+                        var u = use
+                        u.ids = Array(Set(u.ids + shown.map(\.id)))
+                        model.composerAssetUse = u
+                    }
+                }
+                Spacer()
+                Button("Manage…") { open = false; model.openAssets() }
+            }
+            .controlSize(.small)
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.primary)
+        }
+        .padding(12)
+        .frame(width: 410)
+    }
+
+    private func toggle(_ id: String, _ chosen: Set<String>) {
+        var ids = chosen
+        if ids.remove(id) == nil { ids.insert(id) }
+        var u = AssetUse(); u.ids = Array(ids)
+        model.composerAssetUse = u
+    }
+
+    private func chip(_ title: String, _ value: String?) -> some View {
+        Button(title) { folder = value }
+            .buttonStyle(.plain).font(.system(size: 11.5, weight: .medium))
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(Capsule().fill(folder == value ? Color.appAccent.opacity(0.2) : Color.primary.opacity(0.06)))
+    }
+
+    private func card(_ a: LibraryAsset, on: Bool, tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            VStack(spacing: 4) {
+                AssetPreview(asset: a, url: model.assets.fileURL(a))
+                    .frame(maxWidth: .infinity).frame(height: 84).clipped()
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(on ? Color.appAccent : .clear, lineWidth: 2))
+                    .overlay(alignment: .topTrailing) {
+                        if on { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.onAccent, Color.appAccent).padding(5) }
+                    }
+                Text(a.name).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(a.note.isEmpty ? a.name : "\(a.name): \(a.note)")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+struct AssetPreview: View {
     let asset: LibraryAsset
     let url: URL
     @State private var image: NSImage?
     @State private var text: String?
     @State private var fontName: String?
     @State private var glyphs: [String]?
+    @State private var componentPage: String?
+    private static let shotSize = CGSize(width: 520, height: 340)
 
     var body: some View {
         Group {
             if let glyphs { GlyphArt(lines: glyphs).padding(.horizontal, 22).padding(.vertical, 30) }
+            else if asset.kind == .component, asset.ext == "html", let html = componentPage {
+                let key = ThumbnailStore.key(html, size: Self.shotSize, dark: false, deck: false)
+                if let shot = ThumbnailStore.shared.images[key] {
+                    Image(nsImage: shot).resizable().scaledToFit().padding(10)
+                } else {
+                    ProgressView().controlSize(.small)
+                        .onAppear { ThumbnailStore.shared.request(key: key, size: Self.shotSize, dark: false, deck: false, html: { html }) }
+                }
+            }
             else if let image { Image(nsImage: image).resizable().scaledToFit().padding(14) }
             else if let fontName {
                 Text(String(asset.name.prefix(16))).font(.custom(fontName, size: 34)).lineLimit(1).minimumScaleFactor(0.4).padding(.horizontal, 16)
@@ -865,7 +1024,11 @@ private struct AssetPreview: View {
             } else { Image(systemName: asset.kind.symbol).font(.system(size: 28, weight: .light)).foregroundStyle(.tertiary) }
         }
         .task(id: asset.updatedAt) {
-            image = nil; text = nil; fontName = nil; glyphs = nil
+            image = nil; text = nil; fontName = nil; glyphs = nil; componentPage = nil
+            if asset.kind == .component, asset.ext == "html", asset.size < 4_000_000, let t = try? String(contentsOf: url, encoding: .utf8) {
+                componentPage = "<!doctype html><meta charset=utf-8><body style=\"margin:0;padding:24px;display:flex;align-items:center;justify-content:center;min-height:100vh;box-sizing:border-box;font-family:-apple-system,system-ui\">" + t
+                return
+            }
             switch asset.kind {
             case .font where !asset.isGlyphFont:
                 fontName = AssetFonts.register(url)

@@ -5,7 +5,8 @@ import SwiftUI
 /// margin, stroke and corner radius, so none looks bigger or heavier than the others.
 /// They are template images: they tint with foregroundStyle and work in menus and labels too.
 enum TypeIcons {
-    static func nsImage(_ type: DesignType, size: CGFloat) -> NSImage {
+    /// `color`: for menus, which show a template image drawn this way black; a dynamic colour follows light and dark.
+    static func nsImage(_ type: DesignType, size: CGFloat, color: NSColor? = nil) -> NSImage {
         let img = NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
             let s = size / 24
             func p(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: x * s, y: y * s) }
@@ -31,7 +32,7 @@ enum TypeIcons {
                 frame.appendArc(from: p(21, 4), to: p(21, 19), radius: 2.5 * s)
                 frame.line(to: p(21, 10))
                 let cursor = line([(11.5, 11), (21.3, 14.6), (17, 16.5), (15.1, 20.8)], close: true)
-                NSColor.black.setFill()
+                (color ?? .black).setFill()
                 cursor.fill()
                 paths = [frame, cursor]
             case .presentation:
@@ -48,11 +49,11 @@ enum TypeIcons {
             case .flyer:
                 paths = [rr(5, 3, 14, 18, 2.5), rr(8, 6, 8, 6, 1), line([(8, 15.5), (16, 15.5)]), line([(8, 18), (12.5, 18)])]
             }
-            NSColor.black.setStroke()
+            (color ?? .black).setStroke()
             for b in paths { b.lineWidth = w; b.lineCapStyle = .round; b.lineJoinStyle = .round; b.stroke() }
             return true
         }
-        img.isTemplate = true
+        img.isTemplate = color == nil
         return img
     }
 }

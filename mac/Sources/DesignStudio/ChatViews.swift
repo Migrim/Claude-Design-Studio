@@ -14,6 +14,7 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("animateMessages") private var animateMessages = true
     @State private var seen = SeenMessages()
+    @State private var atEnd = true
 
     /// Messages present when this design opened are never animated; call before building the rows.
     private func isNew(_ m: ChatMessage, in p: Project) -> Bool {
@@ -92,6 +93,12 @@ struct ChatView: View {
                                gap: g.contentSize.height - (g.contentOffset.y + g.containerSize.height))
                 } action: { old, new in
                     if new.height > old.height + 0.5, old.gap < 60 { proxy.scrollTo("bottom", anchor: .bottom) }
+                    if atEnd != (new.gap < 60) { atEnd = new.gap < 60 }
+                }
+                // Opening a row animates, so scroll again once it has its full height.
+                .environment(\.followExpansion) {
+                    guard atEnd else { return }
+                    Task { try? await Task.sleep(for: .milliseconds(220)); withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 }
                 .onChange(of: model.project?.messages.count) { withAnimation { proxy.scrollTo("bottom") } }
                 .onChange(of: model.prompts.count) { withAnimation { proxy.scrollTo("bottom") } }
@@ -319,8 +326,6 @@ struct ChangesButton: View {
 
 struct StreamingRow: View {
     @Environment(AppModel.self) private var model
-    @AppStorage("liveOutputOpen") private var liveOpen = false
-
     var body: some View {
         let summary = model.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         let action = model.agentAction
@@ -373,7 +378,7 @@ struct StreamingRow: View {
                             .lineLimit(1).truncationMode(.tail)
                             .shimmer(model.phase != .writing || writingCode, style: model.phase == .writing ? .ai : .subtle)
                         let tokens = model.liveInputTokens + model.liveOutputTokens
-                        let sub = [detail, tokens > 0 ? "\(LiveOutputPanel.short(tokens)) tokens" : ""].filter { !$0.isEmpty }
+                        let sub = [detail, tokens > 0 ? "\(shortCount(tokens)) tokens" : ""].filter { !$0.isEmpty }
                         if !sub.isEmpty {
                             Text(sub.joined(separator: " · ")).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(.secondary)
                                 .lineLimit(1).truncationMode(.tail)
@@ -385,20 +390,9 @@ struct StreamingRow: View {
                         .labelStyle(.titleAndIcon)
                         .font(.system(size: 11, weight: .medium).monospacedDigit())
                         .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(liveOpen ? 180 : 0))
                 }
                 .padding(10)
-                .contentShape(Rectangle())
-                .onTapGesture { withMotion(.snappy(duration: 0.2)) { liveOpen.toggle() } }
-                .help(liveOpen ? "Hide live output" : "Live output")
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            if liveOpen {
-                LiveOutputPanel()
-                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
@@ -426,83 +420,6 @@ struct SteerPendingList: View {
     }
 }
 
-/// Live view of a running generation: Claude's thinking and the raw output, following the newest text.
-struct LiveOutputPanel: View {
-    @Environment(AppModel.self) private var model
-    @State private var tab = "output"
-
-    var body: some View {
-        let hasThinking = !model.thinkingText.isEmpty
-        let hasActivity = !model.activityLog.isEmpty
-        let shown: String = {
-            switch tab {
-            case "activity" where hasActivity: return "activity"
-            case "thinking" where hasThinking: return "thinking"
-            case "output" where !model.streamText.isEmpty || !model.liveCode.isEmpty: return "output"
-            default:
-                // Follow whatever is happening right now.
-                if !model.streamText.isEmpty || !model.liveCode.isEmpty { return "output" }
-                if model.phase == .thinking && hasThinking { return "thinking" }
-                if hasActivity { return "activity" }
-                return hasThinking ? "thinking" : "output"
-            }
-        }()
-        let text = shown == "thinking" ? model.thinkingText
-                 : shown == "activity" ? model.activityLog.map { $0.hasPrefix("⚠︎") ? $0 : "› " + $0 }.joined(separator: "\n")
-                 : model.streamText + (model.liveCode.isEmpty ? "" : (model.streamText.isEmpty ? "" : "\n") + model.liveCode)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                if hasThinking || hasActivity {
-                    Picker("", selection: Binding(get: { shown }, set: { tab = $0 })) {
-                        if hasActivity { Text("Activity").tag("activity") }
-                        if hasThinking { Text("Thinking").tag("thinking") }
-                        Text("Output").tag("output")
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
-                } else {
-                    Text("Output").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                Text(stats).font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
-            }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(text.isEmpty ? (model.phase == .starting ? "Starting Claude…" : "Claude is working…") : String(text.suffix(8000)))
-                            .font(.system(size: 11, design: shown == "thinking" ? .default : .monospaced))
-                            .foregroundStyle(text.isEmpty ? .tertiary : .secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Color.clear.frame(height: 1).id("end")
-                    }
-                    .padding(10)
-                }
-                .frame(height: 240)
-                .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .onChange(of: text.count / 120) { proxy.scrollTo("end", anchor: .bottom) }
-                .onAppear { proxy.scrollTo("end", anchor: .bottom) }
-            }
-        }
-    }
-
-    static func short(_ n: Int) -> String {
-        n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1e6) : n >= 1000 ? String(format: "%.1fK", Double(n) / 1000) : "\(n)"
-    }
-
-    private var stats: String {
-        let kb = String(format: "%.1f KB", Double(model.codeChars + model.liveCode.count) / 1024)
-        let edits = model.editCount
-        let pages = model.filesTouched.count
-        var parts = [modelOptions.first { $0.id == model.model }?.label ?? model.model]
-        if model.liveInputTokens + model.liveOutputTokens > 0 {
-            parts.append("↑\(Self.short(model.liveInputTokens)) ↓\(Self.short(model.liveOutputTokens)) tokens")
-        }
-        parts.append(kb)
-        if edits > 0 { parts.append("\(edits) edit\(edits == 1 ? "" : "s")") }
-        if pages > 0 { parts.append("\(pages) file\(pages == 1 ? "" : "s")") }
-        return parts.joined(separator: " · ")
-    }
-}
 
 
 
@@ -573,4 +490,8 @@ struct ExportedRow: View {
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.07)))
     }
+}
+
+private func shortCount(_ n: Int) -> String {
+    n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1e6) : n >= 1000 ? String(format: "%.1fK", Double(n) / 1000) : "\(n)"
 }
