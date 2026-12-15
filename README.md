@@ -33,7 +33,7 @@ It runs on top of the [Claude Code](https://docs.claude.com/en/docs/claude-code)
 
 ![Home screen](docs/screenshots/home.png)
 
-A 3D scene Claude built, with live controls on the right:
+A 3D scene Claude built:
 
 ![3D scene](docs/demo-3d.gif)
 
