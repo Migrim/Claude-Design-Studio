@@ -13,6 +13,7 @@ extension AppModel {
             switch newValue {
             case .cursor:
                 editArmed = false; commenting = false; editSelection = nil
+                if selection?.tag == "part", project?.ownKind != .shader3D { selection = nil; three.picked = [] }
                 if leftPanel == .edit || leftPanel == .comments { leftPanel = .chat }
             case .comment:
                 if leftPanel == .edit { leftPanel = .chat }

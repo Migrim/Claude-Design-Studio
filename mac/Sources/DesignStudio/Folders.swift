@@ -10,6 +10,26 @@ struct DesignFolder: Codable, Identifiable, Hashable {
     var id: String
     var name: String
     var createdAt: Double
+    var color: String?      // a FolderColor name; nil = the app's accent colour
+}
+
+/// Colours a project's folder icon can take (right-click a project).
+enum FolderColor: String, CaseIterable {
+    case red, orange, yellow, green, teal, blue, pink, gray
+    var label: String { rawValue.capitalized }
+    var color: Color {
+        switch self {
+        case .red: Color(red: 0.95, green: 0.33, blue: 0.31); case .orange: Color(red: 0.98, green: 0.58, blue: 0.20)
+        case .yellow: Color(red: 0.96, green: 0.77, blue: 0.19); case .green: Color(red: 0.30, green: 0.74, blue: 0.40)
+        case .teal: Color(red: 0.22, green: 0.72, blue: 0.74); case .blue: Color(red: 0.25, green: 0.52, blue: 0.96)
+        case .pink: Color(red: 0.94, green: 0.40, blue: 0.67); case .gray: Color(red: 0.56, green: 0.56, blue: 0.60)
+        }
+    }
+    var nsColor: NSColor { NSColor(color) }
+}
+
+extension DesignFolder {
+    var tint: Color { color.flatMap { FolderColor(rawValue: $0)?.color } ?? Color.appAccent }
 }
 
 enum FolderStore {
@@ -56,6 +76,11 @@ extension AppModel {
         folders.append(f)
         if let designID { move(designID, to: f.id) }
         return f.id
+    }
+
+    func setFolderColor(_ id: String, _ color: FolderColor?) {
+        guard let i = folders.firstIndex(where: { $0.id == id }) else { return }
+        folders[i].color = color?.rawValue
     }
 
     func renameFolder(_ id: String, to name: String) {

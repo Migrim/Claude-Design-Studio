@@ -36,6 +36,7 @@ SPARKLE="$SCRATCH/swift/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm6
 mkdir -p "$APP/Contents/Frameworks"; ditto "$SPARKLE" "$APP/Contents/Frameworks/Sparkle.framework"
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/Design Studio" 2>/dev/null || true
 [ -d Skills ] && cp -R Skills "$APP/Contents/Resources/Skills"   # built-in skills
+find "$APP" -name .DS_Store -delete   # Finder litter never ships
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

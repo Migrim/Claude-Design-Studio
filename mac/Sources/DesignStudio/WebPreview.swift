@@ -188,13 +188,15 @@ private let inspectorJS = """
 })();
 """
 
-/// Measure tool: a crosshair at the cursor that casts lines left/right/up/down to the nearest element edge,
-/// labelled with the distance in px. Hover in a gap between elements to read the spacing on every side.
+/// Measure tool, three modes. Spacing: a crosshair that casts lines to the nearest element edge on every side.
+/// Elements: click one element, then point at another to read the distance between their own borders (the element
+/// under the pointer, not the wrappers around it; ↑ / ↓ step to the parent or back). Ruler: drag any rectangle.
 private let measureJS = """
 (() => {
   if (window.__ldsMeasure) return;
-  let on = false, layer = null, mx = -1, my = -1, raf = 0;
-  const RED = '#ff3b6b';
+  let on = false, mode = 'spacing', layer = null, mx = -1, my = -1, raf = 0;
+  let alt = false, a = null, b = null, climb = 0, lastTarget = null, drag = null, ruler = null, down = null;
+  const RED = '#ff3b6b', INK = '#1d1d22';
   const fmt = (v) => String(Math.round(v * 10) / 10).replace(/\\.0$/, '');
   const L = () => {
     if (!layer || !layer.isConnected) {
@@ -205,26 +207,47 @@ private let measureJS = """
     return layer;
   };
   const el = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;' + css; L().appendChild(d); return d; };
-  const label = (x, y, text) => {
-    const d = el(`left:${x}px;top:${y}px;transform:translate(-50%,-50%);background:${RED};color:#fff;font:600 10.5px/1 -apple-system,system-ui,sans-serif;padding:3px 5px;border-radius:4px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.25)`);
+  const label = (x, y, text, bg) => {
+    const d = el(`left:${x}px;top:${y}px;transform:translate(-50%,-50%);background:${bg || RED};color:#fff;font:600 10.5px/1 -apple-system,system-ui,sans-serif;padding:3px 5px;border-radius:4px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.25)`);
     d.textContent = text;
   };
-  const outline = (r) => el(`left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border:1px dashed ${RED};box-sizing:border-box;opacity:.55`);
+  const outline = (r, solid, color) => el(`left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border:1px ${solid ? 'solid' : 'dashed'} ${color || RED};box-sizing:border-box;${solid ? 'background:rgba(255,59,107,.08)' : 'opacity:.55'}`);
+  const hline = (x0, x1, y, dashed) => el(`left:${Math.min(x0, x1)}px;top:${y}px;width:${Math.abs(x1 - x0)}px;height:0;border-top:1px ${dashed ? 'dashed' : 'solid'} ${RED}`);
+  const vline = (x, y0, y1, dashed) => el(`left:${x}px;top:${Math.min(y0, y1)}px;width:0;height:${Math.abs(y1 - y0)}px;border-left:1px ${dashed ? 'dashed' : 'solid'} ${RED}`);
 
-  // All visible element boxes (excluding our overlay).
+  // Only what is actually seen counts: pictures, text, and boxes with a fill, border or shadow. Wrappers that merely
+  // hold other elements (their padding is an "invisible limit") are skipped.
+  let seenAt = 0, paintCache = new WeakMap();
+  const painted = (n) => {
+    if (paintCache.has(n)) return paintCache.get(n);
+    let v = /^(IMG|SVG|VIDEO|CANVAS|PICTURE|INPUT|TEXTAREA|SELECT|HR|IFRAME)$/i.test(n.tagName);
+    if (!v) {
+      for (const c of n.childNodes) if (c.nodeType === 3 && c.textContent.trim()) { v = true; break; }
+    }
+    if (!v) {
+      const cs = getComputedStyle(n);
+      v = (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent')
+        || cs.backgroundImage !== 'none' || cs.boxShadow !== 'none'
+        || ['Top', 'Right', 'Bottom', 'Left'].some(k => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none' && cs['border' + k + 'Color'] !== 'rgba(0, 0, 0, 0)');
+    }
+    paintCache.set(n, v);
+    return v;
+  };
   const boxes = () => {
+    if (Date.now() - seenAt > 2000) { paintCache = new WeakMap(); seenAt = Date.now(); }
     const out = [];
     for (const n of document.body ? document.body.getElementsByTagName('*') : []) {
       if (layer && layer.contains(n)) continue;
       const r = n.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) continue;
       if (n.checkVisibility && !n.checkVisibility({ opacityProperty: false, visibilityProperty: true })) continue;
+      if (!painted(n)) continue;
       out.push(r);
     }
     return out;
   };
 
-  // Nearest boundary in each direction from (x, y). A box counts if the ray crosses one of its edges.
+  // ---- Spacing: nearest boundary in each direction from the pointer.
   const cast = (x, y, rs) => {
     const W = innerWidth, H = innerHeight;
     const hit = { left: { d: x, r: null }, right: { d: W - x, r: null }, up: { d: y, r: null }, down: { d: H - y, r: null } };
@@ -232,9 +255,9 @@ private let measureJS = """
     for (const r of rs) {
       if (y >= r.top && y <= r.bottom) {
         if (r.right <= x) take('left', x - r.right, r);
-        else if (r.left < x) take('left', x - r.left, r);          // inside: its left edge
+        else if (r.left < x) take('left', x - r.left, r);
         if (r.left >= x) take('right', r.left - x, r);
-        else if (r.right > x) take('right', r.right - x, r);       // inside: its right edge
+        else if (r.right > x) take('right', r.right - x, r);
       }
       if (x >= r.left && x <= r.right) {
         if (r.bottom <= y) take('up', y - r.bottom, r);
@@ -245,42 +268,152 @@ private let measureJS = """
     }
     return hit;
   };
-
-  const render = () => {
-    raf = 0;
-    if (layer) layer.innerHTML = '';
-    if (!on || mx < 0) return;
-    const x = mx, y = my, h = cast(x, y, boxes());
+  const spacing = () => {
+    const x = mx, y = my;
+    // Option: skip the elements and measure all the way to the sides of the page.
+    const h = alt ? { left: { d: x, r: null }, right: { d: innerWidth - x, r: null }, up: { d: y, r: null }, down: { d: innerHeight - y, r: null } } : cast(x, y, boxes());
     const seen = new Set();
     for (const k of ['left', 'right', 'up', 'down']) if (h[k].r && !seen.has(h[k].r)) { seen.add(h[k].r); outline(h[k].r); }
-    // Lines with end caps
     const lx = x - h.left.d, rx = x + h.right.d, ty = y - h.up.d, by = y + h.down.d;
     el(`left:${lx}px;top:${y}px;width:${rx - lx}px;height:1px;background:${RED}`);
     el(`left:${x}px;top:${ty}px;width:1px;height:${by - ty}px;background:${RED}`);
     for (const cx of [lx, rx - 1]) el(`left:${cx}px;top:${y - 4}px;width:1px;height:9px;background:${RED}`);
     for (const cy of [ty, by - 1]) el(`left:${x - 4}px;top:${cy}px;width:9px;height:1px;background:${RED}`);
     el(`left:${x - 3}px;top:${y - 3}px;width:7px;height:7px;border-radius:50%;background:${RED};box-shadow:0 0 0 2px #fff`);
-    // Labels at the middle of each arm
     label((lx + x) / 2, y - 11, fmt(h.left.d));
     label((x + rx) / 2, y - 11, fmt(h.right.d));
     label(x + 8 + fmt(h.up.d).length * 3.4 + 6, (ty + y) / 2, fmt(h.up.d));
     label(x + 8 + fmt(h.down.d).length * 3.4 + 6, (y + by) / 2, fmt(h.down.d));
   };
-  const schedule = () => { if (!raf) raf = requestAnimationFrame(render); };
 
-  addEventListener('mousemove', (e) => { if (!on) return; mx = e.clientX; my = e.clientY; schedule(); }, true);
-  addEventListener('mouseleave', () => { mx = -1; schedule(); });
-  document.addEventListener('mouseleave', () => { mx = -1; schedule(); });
-  addEventListener('ldsleave', () => { mx = -1; schedule(); });
-  addEventListener('click', (e) => { if (on) { e.preventDefault(); e.stopPropagation(); } }, true);
+  // ---- Elements: distance between the borders of two chosen elements.
+  const under = () => {
+    if (mx < 0) return null;
+    let n = document.elementFromPoint(mx, my);
+    if (!n) return null;
+    if (n !== lastTarget) { lastTarget = n; climb = 0; }
+    for (let i = 0; i < climb && n.parentElement; i++) n = n.parentElement;
+    return n;
+  };
+  const dims = (r) => label(r.left + r.width / 2, Math.min(r.bottom + 12, innerHeight - 10), fmt(r.width) + ' × ' + fmt(r.height), INK);
+  const hseg = (y, x0, x1, r0, r1) => {   // a horizontal measure between x0 and x1, reaching out to the boxes if it floats beside them
+    if (Math.abs(x1 - x0) < 0.5) return;
+    for (const [r, x] of [[r0, x0], [r1, x1]]) {
+      if (!r) continue;
+      if (y < r.top) vline(x, y, r.top, true); else if (y > r.bottom) vline(x, y, r.bottom, true);
+    }
+    hline(x0, x1, y);
+    vline(x0, y - 4, y + 5); vline(x1, y - 4, y + 5);
+    label((x0 + x1) / 2, y - 11, fmt(Math.abs(x1 - x0)));
+  };
+  const vseg = (x, y0, y1, r0, r1) => {
+    if (Math.abs(y1 - y0) < 0.5) return;
+    for (const [r, y] of [[r0, y0], [r1, y1]]) {
+      if (!r) continue;
+      if (x < r.left) hline(x, r.left, y, true); else if (x > r.right) hline(x, r.right, y, true);
+    }
+    vline(x, y0, y1);
+    hline(x - 4, x + 5, y0); hline(x - 4, x + 5, y1);
+    label(x + 8 + fmt(Math.abs(y1 - y0)).length * 3.4 + 6, (y0 + y1) / 2, fmt(Math.abs(y1 - y0)));
+  };
+  const between = (p, q) => {
+    const ox0 = Math.max(p.left, q.left), ox1 = Math.min(p.right, q.right);
+    const oy0 = Math.max(p.top, q.top), oy1 = Math.min(p.bottom, q.bottom);
+    const xm = ox1 > ox0 ? (ox0 + ox1) / 2 : (p.left + p.right) / 2;
+    const ym = oy1 > oy0 ? (oy0 + oy1) / 2 : (p.top + p.bottom) / 2;
+    // horizontal
+    if (p.right <= q.left) hseg(ym, p.right, q.left, p, q);
+    else if (q.right <= p.left) hseg(ym, q.right, p.left, q, p);
+    else {
+      hseg(ym, Math.min(p.left, q.left), Math.max(p.left, q.left), p.left < q.left ? p : q, p.left < q.left ? q : p);
+      hseg(ym, Math.min(p.right, q.right), Math.max(p.right, q.right), p.right < q.right ? p : q, p.right < q.right ? q : p);
+    }
+    // vertical
+    if (p.bottom <= q.top) vseg(xm, p.bottom, q.top, p, q);
+    else if (q.bottom <= p.top) vseg(xm, q.bottom, p.top, q, p);
+    else {
+      vseg(xm, Math.min(p.top, q.top), Math.max(p.top, q.top), p.top < q.top ? p : q, p.top < q.top ? q : p);
+      vseg(xm, Math.min(p.bottom, q.bottom), Math.max(p.bottom, q.bottom), p.bottom < q.bottom ? p : q, p.bottom < q.bottom ? q : p);
+    }
+  };
+  const rectOf = (n) => (n === document.documentElement || n === document.body)
+    ? { left: 0, top: 0, right: innerWidth, bottom: innerHeight, width: innerWidth, height: innerHeight } : n.getBoundingClientRect();
+  const elements = () => {
+    const hover = alt ? document.documentElement : under();
+    const A = a && a.isConnected ? a : null, B = b && b.isConnected ? b : (hover && hover !== A ? hover : null);
+    if (!A) { if (hover) { const r = rectOf(hover); outline(r, true); dims(r); } return; }
+    const ra = rectOf(A);
+    outline(ra, true); dims(ra);
+    if (!B) return;
+    const rb = rectOf(B);
+    outline(rb, true, '#2f7cf6'); dims(rb);
+    between(ra, rb);
+  };
+
+  // ---- Ruler: any rectangle dragged on the page.
+  const rulerDraw = () => {
+    const r = drag || ruler;
+    if (!r) { if (mx >= 0) { vline(mx, 0, innerHeight, true); hline(0, innerWidth, my, true); } return; }
+    const x0 = Math.min(r.x0, r.x1), y0 = Math.min(r.y0, r.y1), w = Math.abs(r.x1 - r.x0), h = Math.abs(r.y1 - r.y0);
+    el(`left:${x0}px;top:${y0}px;width:${w}px;height:${h}px;border:1px solid ${RED};box-sizing:border-box;background:rgba(255,59,107,.1)`);
+    if (w > 24) label(x0 + w / 2, y0 - 11, fmt(w));
+    if (h > 24) label(x0 + w + 8 + fmt(h).length * 3.4 + 6, y0 + h / 2, fmt(h));
+    label(x0 + w / 2, y0 + h + 13, fmt(w) + ' × ' + fmt(h), INK);
+  };
+
+  const render = () => {
+    raf = 0;
+    if (layer) layer.innerHTML = '';
+    if (!on) return;
+    if (mode === 'ruler') rulerDraw();
+    else if (mode === 'between') elements();
+    else if (mx >= 0) spacing();
+  };
+  const schedule = () => { if (!raf) raf = requestAnimationFrame(render); };
+  const swallow = (e) => { if (on) { e.preventDefault(); e.stopPropagation(); } };
+
+  addEventListener('mousemove', (e) => {
+    if (!on) return; mx = e.clientX; my = e.clientY; alt = e.altKey;
+    if (drag) { drag.x1 = mx; drag.y1 = my; }
+    schedule();
+  }, true);
+  addEventListener('mousedown', (e) => {
+    if (!on) return; swallow(e);
+    if (mode === 'ruler') { drag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY }; ruler = null; schedule(); }
+  }, true);
+  addEventListener('mouseup', (e) => {
+    if (!on) return; swallow(e);
+    if (mode === 'ruler' && drag) { ruler = Math.hypot(drag.x1 - drag.x0, drag.y1 - drag.y0) > 2 ? drag : null; drag = null; schedule(); }
+  }, true);
+  addEventListener('click', (e) => {
+    if (!on) return; swallow(e);
+    if (mode !== 'between') return;
+    const t = alt ? document.documentElement : under();
+    if (!a || b) { a = t; b = null; }          // a first pick, or a fresh start after a pinned pair
+    else if (t && t !== a) b = t;
+    climb = 0; schedule();
+  }, true);
+  addEventListener('keyup', (e) => { if (on && e.key === 'Alt') { alt = false; schedule(); } }, true);
+  addEventListener('keydown', (e) => {
+    if (on && e.key === 'Alt') { alt = true; schedule(); }
+    if (!on || mode !== 'between') return;
+    if (e.key === 'ArrowUp') { climb++; e.preventDefault(); schedule(); }
+    else if (e.key === 'ArrowDown') { climb = Math.max(0, climb - 1); e.preventDefault(); schedule(); }
+  }, true);
+  const gone = () => { mx = -1; schedule(); };
+  addEventListener('mouseleave', gone);
+  document.addEventListener('mouseleave', gone);
+  addEventListener('ldsleave', gone);
   addEventListener('scroll', () => on && schedule(), true);
   addEventListener('resize', () => on && schedule());
-  window.__ldsMeasure = (v) => {
+  window.__ldsMeasure = (v, m) => {
+    const next = m || 'spacing';
+    if (next !== mode) { mode = next; a = b = null; drag = ruler = null; climb = 0; }
     on = v;
     let st = document.getElementById('__lds_measure_cursor');
     if (v && !st) { st = document.createElement('style'); st.id = '__lds_measure_cursor'; st.textContent = '*{cursor:crosshair!important}'; document.documentElement.appendChild(st); }
     if (!v && st) st.remove();
-    if (!v) mx = -1;
+    if (!v) { mx = -1; a = b = null; drag = ruler = null; }
     schedule();
   };
 })();
@@ -396,6 +529,7 @@ struct WebPreview: NSViewRepresentable {
     var html: String
     var inspecting: Bool = false
     var measuring: Bool = false
+    var measureMode: String = "spacing"
     var marks: [String] = []                  // selectors to outline with numbered badges
     var onNavigate: ((String) -> Void)? = nil  // multi-page designs: a link to another page (file name) was followed
     var interactive: Bool = true
@@ -516,6 +650,7 @@ struct WebPreview: NSViewRepresentable {
         c.onPick = onPick
         c.inspecting = inspecting
         c.measuring = measuring
+        c.measureMode = measureMode
         c.marks = marks
         c.onNavigate = onNavigate
         c.onIssues = onIssues
@@ -675,6 +810,7 @@ struct WebPreview: NSViewRepresentable {
         var lastToken = 0
         var inspecting = false
         var measuring = false
+        var measureMode = "spacing"
         var marks: [String] = []
         var onNavigate: ((String) -> Void)?
         var onPick: ((ElementSelection) -> Void)?
@@ -778,7 +914,7 @@ struct WebPreview: NSViewRepresentable {
 
         func applyInspect() {
             let json = (try? JSONSerialization.data(withJSONObject: marks)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-            web?.evaluateJavaScript("window.__ldsC && window.__ldsC(\(commenting && !loading)); window.__lds && window.__lds(\((inspecting || editMode) && !commenting), \(editMode)); window.__ldsMeasure && window.__ldsMeasure(\(measuring)); window.__ldsMarks && window.__ldsMarks(\(json)); window.__ldsText && window.__ldsText(\(editingText)); window.__ldsPeerSel = \(js(editScope ?? "")); window.__ldsState && window.__ldsState(\(js(editScope ?? selectedSelector ?? "")), \(js(editMode ? editState : ""))); window.__ldsSelected && window.__ldsSelected(\(js(selectedSelector ?? "")))")
+            web?.evaluateJavaScript("window.__ldsC && window.__ldsC(\(commenting && !loading)); window.__lds && window.__lds(\((inspecting || editMode) && !commenting), \(editMode)); window.__ldsMeasure && window.__ldsMeasure(\(measuring), '\(measureMode)'); window.__ldsMarks && window.__ldsMarks(\(json)); window.__ldsText && window.__ldsText(\(editingText)); window.__ldsPeerSel = \(js(editScope ?? "")); window.__ldsState && window.__ldsState(\(js(editScope ?? selectedSelector ?? "")), \(js(editMode ? editState : ""))); window.__ldsSelected && window.__ldsSelected(\(js(selectedSelector ?? "")))")
             web?.evaluateJavaScript("window.__dsPerfLite && window.__dsPerfLite(\(perfLite)); window.__ds3dView && window.__ds3dView('\(threeView.rawValue)'); window.__ds3dSpin && window.__ds3dSpin(\(threeSpin)); window.__ds3dStage && window.__ds3dStage(\(threeStage)); window.__ds3dAnimate && window.__ds3dAnimate(\(threeAnimate)); \(threeScript)")
             applyTweaks(force: false)
             applyElementCSS(force: false)

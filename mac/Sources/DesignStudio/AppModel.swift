@@ -301,6 +301,9 @@ final class AppModel {
         systemMarks[systemID] = list
     }
 
+    var measureMode: MeasureMode = MeasureMode(rawValue: UserDefaults.standard.string(forKey: "measureMode") ?? "") ?? .spacing {
+        didSet { UserDefaults.standard.set(measureMode.rawValue, forKey: "measureMode") }
+    }
     var measuring = false { didSet { if measuring { inspecting = false; editingText = false; commenting = false; if showCode { openFile = nil } } } }
     /// The preview shows a real 3D object, and how to draw it (remembered per design while the app runs).
     var has3D = false

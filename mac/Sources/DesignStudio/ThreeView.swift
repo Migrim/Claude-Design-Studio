@@ -229,8 +229,12 @@ extension AppModel {
         let focused = commentPins.first { $0.active && $0.selector.hasPrefix("3d:") }.map { String($0.selector.dropFirst(3)) }
         let ids = three.picked.map(\.id)
         let picked = commentDraft?.selection.tag == "part" ? ids : focused.map { [$0] } ?? (selection?.tag == "part" ? ids : [])
-        let movable = selection?.tag == "part" && !commenting && commentDraft == nil && focused == nil && !isGeneratingHere
-        let picking = !(editingText || measuring || isEditMode || pickingExport && inspecting)
+        let own = project?.ownKind == .shader3D
+        let movable = (own || isEditMode) && selection?.tag == "part" && !commenting && commentDraft == nil && focused == nil && !isGeneratingHere
+        // A 3D object is the whole design: picking is always on. Embedded in a prototype the page must stay usable, so
+        // parts are only picked (and moved) in edit mode, or to comment on one.
+        let picking = own ? !(editingText || measuring || isEditMode || pickingExport && inspecting)
+                          : (isEditMode || commenting || commentDraft != nil) && !(editingText || measuring)
         let pins: [[String: Any]] = commentPins.filter { $0.selector.hasPrefix("3d:") }
             .map { ["id": $0.id, "n": $0.n, "part": String($0.selector.dropFirst(3)), "text": $0.text, "active": $0.active] }
         let ui = threeRigUI
@@ -290,15 +294,8 @@ struct ThreeMenu: View {
         @Bindable var model = model
         Button { open.toggle() } label: {
             HStack(spacing: 7) {
-                Image(systemName: model.threeView.symbol).font(.system(size: 14)).foregroundStyle(Color.appAccent)
-                // Sized for the longest count, so the button keeps its width while loading and between models.
-                Text("999.9k tris").hidden()
-                    .overlay {
-                        Text(model.three.stats.map { "\(ThreeStats.short($0.triangles)) tris" } ?? "Loading…")
-                            .foregroundStyle(model.three.stats == nil ? .secondary : .primary)
-                            .fixedSize()
-                    }
-                    .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                Image(systemName: model.threeView.symbol).font(.system(size: 14))
+                Text("\(model.threeView.label) view").font(.system(size: 12, weight: .medium)).fixedSize()
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 13).frame(height: 34)
@@ -309,7 +306,7 @@ struct ThreeMenu: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help("3D view")
+        .help("3D view, camera, parts and model info")
         .accessibilityLabel("3D view")
         .popover(isPresented: $open, arrowEdge: .bottom) {
             Group { if showsParts { parts } else if showsCamera { camera } else if showsRig { rigPage } else { content } }
@@ -563,13 +560,13 @@ struct ThreeMenu: View {
         return Button { withAnimation(.easeOut(duration: 0.15)) { model.threeView = v } } label: {
             VStack(spacing: 5) {
                 Image(systemName: v.symbol).font(.system(size: 17)).frame(height: 20)
-                    .foregroundStyle(on ? Color.appAccent : Color.primary.opacity(0.75))
+                    .foregroundStyle(on ? Color.primary : Color.primary.opacity(0.75))
                 Text(v.label).font(.system(size: 10.5, weight: on ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.8)
                     .foregroundStyle(on ? Color.primary : Color.secondary)
             }
             .frame(maxWidth: .infinity).frame(height: 52)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(on ? Color.appAccent.opacity(0.14) : Color.primary.opacity(0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(on ? Color.appAccent.opacity(0.55) : .clear, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(on ? 0.09 : 0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(on ? Color.appAccent : .clear, lineWidth: 1.5))
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)

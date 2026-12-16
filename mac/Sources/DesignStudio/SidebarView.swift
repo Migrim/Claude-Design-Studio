@@ -233,7 +233,7 @@ struct SidebarView: View {
             .padding(.horizontal, -3)
             .help(open.wrappedValue ? "Collapse" : "Expand")
             Image(systemName: dropTarget == f.id ? "folder.fill.badge.plus" : "folder.fill")
-                .foregroundStyle(Color.appAccent).font(.system(size: 12)).frame(width: 18)
+                .foregroundStyle(f.tint).font(.system(size: 12)).frame(width: 18)
             if renamingFolder == f.id {
                 TextField("Name", text: $folderName)
                     .textFieldStyle(.plain)
@@ -257,6 +257,16 @@ struct SidebarView: View {
         .modifier(DropZoneRow(zone: f.id, zeroInsets: true, target: $dropTarget, drop: { drop($0, onto: f.id) }))
         .contextMenu {
             Button("Rename") { startRenameFolder(f) }
+            Menu("Color") {
+                Button { model.setFolderColor(f.id, nil) } label: {
+                    Label { Text("Default") } icon: { Image(nsImage: swatchImage(NSColor(Color.appAccent))) }
+                }
+                ForEach(FolderColor.allCases, id: \.self) { c in
+                    Button { model.setFolderColor(f.id, c) } label: {
+                        Label { Text(c.label) } icon: { Image(nsImage: swatchImage(c.nsColor)) }
+                    }
+                }
+            }
             Button("New Project…") { promptNewFolder() }
             Divider()
             Button("Delete Project…", role: .destructive) { deletingFolder = f }
@@ -361,3 +371,13 @@ struct SidebarView: View {
     }
 }
 
+
+
+/// A coloured dot that keeps its colour in a menu (menus tint plain symbols).
+func swatchImage(_ color: NSColor) -> NSImage {
+    let img = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
+        color.setFill(); NSBezierPath(ovalIn: r.insetBy(dx: 0.5, dy: 0.5)).fill(); return true
+    }
+    img.isTemplate = false
+    return img
+}

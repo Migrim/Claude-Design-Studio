@@ -276,46 +276,7 @@ struct DesignToolbar: ToolbarContent {
         }
 
         // Everything that works on the preview behind one wrench; it turns accent while a tool is on.
-        ToolbarItem {
-            Menu {
-                Section("Review") {
-                    Toggle(isOn: Binding(get: { model.commenting }, set: { model.commenting = $0 })) { Label("Comment  ⌥⌘C", systemImage: "plus.bubble") }
-                        .disabled(model.isGeneratingHere || model.showVariations)
-                    Toggle(isOn: Binding(get: { model.measuring }, set: { model.measuring = $0 })) { Label("Measure  ⌥⌘M", systemImage: "ruler") }
-                        .disabled(model.isGeneratingHere)
-                }
-                Section("Improve") {
-                    Button { model.polish() } label: { Label("Polish  ⌥⌘P", systemImage: "sparkles") }
-                        .disabled(model.isGenerating || model.showVariations)
-                }
-                Section("Preview") {
-                    Picker(selection: Binding(get: { model.previewScheme }, set: { model.previewScheme = $0 })) {
-                        Label("Automatic", systemImage: "circle.lefthalf.filled").tag("auto")
-                        Label("Light", systemImage: "sun.max").tag("light")
-                        Label("Dark", systemImage: "moon").tag("dark")
-                    } label: { Label("Appearance", systemImage: "circle.lefthalf.filled") }
-                    .pickerStyle(.menu)
-                    if model.canRotate && !model.shows3D && !model.isDeck && !model.isPrint && !model.isMotion {
-                        Button { withMotion(.spring(duration: 0.35)) { model.landscape.toggle() } } label: {
-                            Label(model.landscape ? "Portrait" : "Landscape",
-                                  systemImage: model.landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
-                        }
-                    }
-                    Button { model.reloadToken += 1 } label: { Label("Reload  ⌘R", systemImage: "arrow.clockwise") }
-                }
-            } label: {
-                Label {
-                    Text("Tools")
-                } icon: {
-                    if model.commenting || model.measuring { accentSymbol("wrench.fill") } else { Image(systemName: "wrench") }
-                }
-                .labelStyle(.titleAndIcon)
-            }
-            .menuIndicator(.hidden)
-            .help("Tools")
-            .accessibilityLabel("Tools")
-            .disabled(!hasDesign)
-        }
+        ToolbarItem { ToolsMenu().disabled(!hasDesign) }
 
         // Output (present, export) in a pill of its own, apart from the design tools.
         if #available(macOS 26.0, *) { ToolbarSpacer(.fixed) }
@@ -444,3 +405,111 @@ struct HeaderButton: View {
     }
 }
 
+
+
+/// Everything that works on the preview, in a popover laid out like the 3D one.
+struct ToolsMenu: View {
+    @Environment(AppModel.self) private var model
+    @State private var open = false
+    @AppStorage("defaultDevice") private var defaultDevice = "fill"
+    @AppStorage("hiddenDevices") private var hiddenDevices = ""
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: model.commenting || model.measuring ? "wrench.fill" : "wrench").font(.system(size: 12.5))
+                Text("Tools").font(.system(size: 12.5))
+            }
+        }
+        .help("Tools").accessibilityLabel("Tools")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            content.font(.system(size: 13)).padding(8).frame(width: 264)
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            header("Review")
+            toggle("plus.bubble", "Comment", Binding(get: { model.commenting }, set: { model.commenting = $0 }))
+                .disabled(model.isGeneratingHere || model.showVariations)
+            toggle("ruler", "Measure", Binding(get: { model.measuring }, set: { model.measuring = $0 }))
+                .disabled(model.isGeneratingHere)
+            if model.measuring {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                    ForEach(MeasureMode.allCases, id: \.self) { m in
+                        tile(m.symbol, m.label, on: model.measureMode == m) { model.measureMode = m }.help(m.hint)
+                    }
+                }
+                .padding(.horizontal, 4).padding(.vertical, 2)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+            }
+            Divider().padding(.vertical, 4)
+            header("Display")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(Device.visible(hidden: hiddenDevices, defaultID: defaultDevice).filter { $0 == model.device || $0 != .responsive || model.supportsDeviceWindows && !model.shows3D }) { d in
+                    tile(d.symbol, d.label, on: model.device == d) { withMotion(.spring(duration: 0.35)) { model.device = d } }
+                }
+            }
+            .padding(.horizontal, 4).padding(.bottom, 2)
+            if model.canRotate {
+                toggle(model.landscape ? "rectangle.landscape.rotate" : "rectangle.portrait.rotate", "Landscape",
+                       Binding(get: { model.landscape }, set: { v in withMotion(.spring(duration: 0.35)) { model.landscape = v } }))
+            }
+            Divider().padding(.vertical, 4)
+            header("Appearance")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                tile("circle.lefthalf.filled", "Auto", on: model.previewScheme == "auto") { model.previewScheme = "auto" }
+                tile("sun.max", "Light", on: model.previewScheme == "light") { model.previewScheme = "light" }
+                tile("moon", "Dark", on: model.previewScheme == "dark") { model.previewScheme = "dark" }
+            }
+            .padding(.horizontal, 4).padding(.bottom, 2)
+            Divider().padding(.vertical, 4)
+            Button { open = false; model.polish() } label: { row("sparkles", "Polish", "⌥⌘P") }
+                .buttonStyle(.plain).disabled(model.isGenerating || model.showVariations)
+            Button { model.reloadToken += 1 } label: { row("arrow.clockwise", "Reload", "⌘R") }
+                .buttonStyle(.plain)
+        }
+        .motion(.easeOut(duration: 0.22), value: model.measuring)
+    }
+
+    private func header(_ s: String) -> some View {
+        Text(s).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary).padding(.horizontal, 8).padding(.bottom, 2)
+    }
+
+    private func row(_ symbol: String, _ title: String, _ hint: String = "") -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).frame(width: 18).foregroundStyle(.secondary)
+            Text(title)
+            Spacer()
+            Text(hint).font(.system(size: 11.5)).foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4).contentShape(Rectangle())
+    }
+
+    private func toggle(_ symbol: String, _ title: String, _ on: Binding<Bool>) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).frame(width: 18).foregroundStyle(.secondary)
+            Text(title)
+            Spacer()
+            Toggle(title, isOn: on).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4).contentShape(Rectangle())
+    }
+
+    private func tile(_ symbol: String, _ title: String, on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 17)).frame(height: 20)
+                    .foregroundStyle(on ? Color.primary : Color.primary.opacity(0.75))
+                Text(title).font(.system(size: 10.5, weight: on ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.8)
+                    .foregroundStyle(on ? Color.primary : Color.secondary)
+            }
+            .frame(maxWidth: .infinity).frame(height: 52)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(on ? 0.09 : 0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(on ? Color.appAccent : .clear, lineWidth: 1.5))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(title).accessibilityLabel(title)
+    }
+}

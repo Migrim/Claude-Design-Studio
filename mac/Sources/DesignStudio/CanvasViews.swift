@@ -29,6 +29,34 @@ struct ModeHint: View {
     }
 }
 
+/// Decks, documents and motion have a canvas of their own; the Display choice in Tools still frames them at a device's shape.
+struct DeviceOverride: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        let d = model.device
+        if d == .desktop || d == .tablet || d == .mobile {
+            let land = model.landscape && d != .desktop
+            let size: CGSize = d == .desktop ? CGSize(width: 1440, height: 900)
+                : d == .tablet ? (land ? CGSize(width: 1180, height: 820) : CGSize(width: 820, height: 1180))
+                : (land ? CGSize(width: 844, height: 390) : CGSize(width: 390, height: 844))
+            GeometryReader { geo in
+                let k = min((geo.size.width - 48) / size.width, (geo.size.height - 48) / size.height)
+                let r = RoundedRectangle(cornerRadius: d == .mobile ? 36 : 10, style: .continuous)
+                content
+                    .frame(width: max(size.width * k, 120), height: max(size.height * k, 120))
+                    .clipShape(r)
+                    .overlay(r.strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(DotGrid())
+        } else { content }
+    }
+}
+
+extension View { func deviceOverride() -> some View { modifier(DeviceOverride()) } }
+
 struct CanvasView: View {
     @Environment(AppModel.self) private var model
 
@@ -58,7 +86,7 @@ struct CanvasView: View {
             } else if model.holdsPreview {
                 OptimizeHold()
             } else if model.isDeck {
-                deckCanvas
+                deckCanvas.deviceOverride()
             } else if model.isMotion {
                 // Motion: the player fills the canvas (stage scaled to fit, controls along the bottom).
                 VStack(spacing: 0) {
@@ -66,6 +94,7 @@ struct CanvasView: View {
                         .background(Color(red: 0.055, green: 0.055, blue: 0.063))
                     MotionBar()
                 }
+                .deviceOverride()
             } else if model.isPrint {
                 // Documents and flyers: the pages at a zoom that fits them (or the user's own), scrolling vertically.
                 GeometryReader { geo in
@@ -89,9 +118,10 @@ struct CanvasView: View {
                     .overlay(alignment: .bottom) { if model.printPageCount > 1 { PagePager().padding(.bottom, 16) } }
                 }
                 .background(DotGrid())
+                .deviceOverride()
             } else {
                 GeometryReader { geo in
-                    let device: Device = model.has3D ? .fill : model.device
+                    let device: Device = model.device
                     let responsive = device == .responsive
                     // Responsive: the user's size, limited to the canvas (room left for the handles).
                     let maxSize = CGSize(width: geo.size.width - 56, height: geo.size.height - 64)
@@ -165,9 +195,6 @@ struct CanvasView: View {
             } else if model.inspecting {
                 ModeHint(text: "Click any element to edit it", symbol: "cursorarrow")
             }
-            if model.measuring {
-                ModeHint(text: "Point anywhere to measure distances", symbol: "ruler")
-            }
         }
         .motion(.easeOut(duration: 0.2), value: model.isGeneratingHere)
     }
@@ -176,7 +203,7 @@ struct CanvasView: View {
 extension CanvasView {
     /// The live preview of the design, wired to every mode (inspect, edit, comment, measure, deck).
     func designPreview(zoom: CGFloat) -> some View {
-        WebPreview(html: model.currentHTML ?? "", inspecting: model.inspecting, measuring: model.measuring,
+        WebPreview(html: model.currentHTML ?? "", inspecting: model.inspecting, measuring: model.measuring, measureMode: model.measureMode.rawValue,
                    onNavigate: { model.openPage($0) }, reloadToken: model.reloadToken,
                    appearance: model.previewAppearance,
                    onIssues: { list in if !model.isGeneratingHere { model.previewIssues = list } },
@@ -239,7 +266,7 @@ extension CanvasView {
             }
         }
         .overlay(alignment: .bottom) {
-            if model.shows3D && model.three.animated { ThreeTimeline().padding(.bottom, 16) }
+            if model.shows3D && model.three.animated && (model.project?.ownKind == .shader3D || model.isEditMode) { ThreeTimeline().padding(.bottom, 16) }
         }
         .overlay(alignment: .top) { PerfBanner() }
         .overlay(alignment: .topLeading) {
@@ -408,5 +435,18 @@ struct StaleComponentsPill: View {
         .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 6)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.separator))
+    }
+}
+
+enum MeasureMode: String, CaseIterable, Hashable {
+    case spacing, between, ruler
+    var label: String { switch self { case .spacing: "Spacing"; case .between: "Elements"; case .ruler: "Ruler" } }
+    var symbol: String { switch self { case .spacing: "plus.viewfinder"; case .between: "arrow.left.and.right.square"; case .ruler: "ruler" } }
+    var hint: String {
+        switch self {
+        case .spacing: "Distance to the nearest edge on every side · hold ⌥ to measure to the page sides"
+        case .between: "Click an element, then another · ↑ ↓ parent · ⌥ the page sides"
+        case .ruler: "Drag anywhere to measure a rectangle"
+        }
     }
 }

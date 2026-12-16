@@ -11,21 +11,23 @@ struct PerfBanner: View {
                 Text(model.perfLite ? "Lighter preview on" : r.fps < 3 ? "Barely runs" : "Runs slowly · about \(Int(r.fps.rounded())) fps")
                     .font(.system(size: 12.5, weight: .medium))
                 if model.perfLite {
-                    Button("Turn Off") { model.perfLite = false }.buttonStyle(.link).font(.system(size: 12.5))
+                    Button("Turn Off") { model.perfLite = false }.buttonStyle(.plain).foregroundStyle(Color.appAccent).font(.system(size: 12.5, weight: .semibold))
                 } else {
-                    Button("Lighten Preview") { model.perfLite = true }.buttonStyle(.link).font(.system(size: 12.5))
+                    Button("Lighten Preview") { model.perfLite = true }.buttonStyle(.plain).foregroundStyle(Color.appAccent).font(.system(size: 12.5, weight: .semibold))
                         .help("Caps the preview at 30 fps and turns off blur behind panels. The design itself stays as it is.")
                 }
                 Button { model.optimize() } label: { Label("Optimize", systemImage: "wand.and.sparkles") }
-                    .buttonStyle(.link).font(.system(size: 12.5))
+                    .buttonStyle(.plain).foregroundStyle(Color.appAccent).font(.system(size: 12.5, weight: .semibold))
                     .help("Claude makes the design faster right away")
                 Button { model.perfDismissed.insert(model.selectedID ?? "") } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
             }
             .padding(.horizontal, 14).frame(height: 34)
             .background {
-                if #available(macOS 26.0, *) { Color.clear.glassEffect(.regular, in: Capsule()) }
-                else { Capsule().fill(.regularMaterial) }
+                // Opaque: glass over a busy page left the blue buttons unreadable.
+                Capsule().fill(Color(nsColor: .windowBackgroundColor))
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14)))
+                    .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
             }
             .padding(.top, 10)
             .transition(.opacity.combined(with: .move(edge: .top)))
