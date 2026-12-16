@@ -126,7 +126,7 @@ extension HomeView {
                     Text("What do you want to design?")
                         .font(.system(size: 28, weight: .semibold))
                         .tracking(-0.4)
-                    Text("Describe a screen, page, deck or component. Add screenshots as references.")
+                    Text("Describe your design and attach references to begin.")
                         .font(.system(size: 13.5))
                         .foregroundStyle(.secondary)
                 }
@@ -135,6 +135,7 @@ extension HomeView {
                              minLines: 3, onSend: model.createFromHome,
                              animatedPlaceholder: typed)
             }
+            if banner && !model.activeProjects.isEmpty { RecentDesigns() }
             VStack(spacing: 12) {
                 UsageSection()
                 ClaudeSignInWarning()
@@ -159,3 +160,52 @@ struct SectionHeader: View {
     }
 }
 
+
+
+/// The last few designs, one click back in, under the prompt.
+struct RecentDesigns: View {
+    @Environment(AppModel.self) private var model
+    @State private var hovered: String?
+
+    var body: some View {
+        let recent = Array(model.activeProjects.sorted { $0.updatedAt > $1.updatedAt }.prefix(3))
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Jump back in").font(.system(size: 12, weight: .medium)).foregroundStyle(.tertiary)
+            HStack(spacing: 10) {
+                ForEach(recent) { p in
+                    Button { model.select(p.id) } label: {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                if let v = p.versions.last {
+                                    ThumbnailView(html: model.thumbnailHTML(v, for: p), identity: model.thumbnailIdentity(v, for: p), deck: p.isDeck)
+                                } else {
+                                    Color.primary.opacity(0.06)
+                                    TypeIcon(type: p.type, size: 15).foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(width: 64, height: 40)
+                            .compositingGroup()
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).inset(by: 0.5).strokeBorder(Color.primary.opacity(0.12)))
+                            .allowsHitTesting(false)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(p.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                                Text(Date(timeIntervalSince1970: p.updatedAt / 1000), format: .relative(presentation: .named))
+                                    .font(.system(size: 11.5)).foregroundStyle(.tertiary).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(hovered == p.id ? 0.22 : 0.1)))
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovered = $0 ? p.id : (hovered == p.id ? nil : hovered) }
+                }
+                ForEach(0..<max(0, 3 - recent.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity) }
+            }
+        }
+    }
+}

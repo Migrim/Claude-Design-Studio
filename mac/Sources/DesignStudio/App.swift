@@ -9,6 +9,7 @@ struct DesignStudioApp: App {
     @State private var model = AppModel()
     @State private var showSplash = Prefs.showSplash
     @State private var uiHidden = Prefs.showSplash
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         WindowGroup("Design Studio", id: "main") {
@@ -58,6 +59,9 @@ struct DesignStudioApp: App {
         }
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Design Studio") { openWindow(id: "about") }
+            }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { AppUpdater.shared.checkForUpdates() }
                     .disabled(!AppUpdater.shared.isConfigured)
@@ -160,6 +164,12 @@ struct DesignStudioApp: App {
                     .disabled(!model.isDeck || model.currentHTML == nil || model.exporting != nil)
             }
         }
+
+        Window("About Design Studio", id: "about") {
+            AboutView()
+        }
+        .windowResizability(.contentSize)
+        .windowStyle(.hiddenTitleBar)
 
         Settings {
             SettingsView().environment(model)
