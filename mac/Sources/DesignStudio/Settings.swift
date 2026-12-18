@@ -69,7 +69,7 @@ private let settingsIndex: [SettingEntry] = [
     .init(title: "Use without One-Auth", pane: .accounts, keywords: "local account sign in banner sidebar offline"),
     .init(title: "Cloud sync", pane: .accounts, keywords: "cloud one-auth icloud"),
     .init(title: "What to sync", pane: .accounts, keywords: "assets only designs only cloud"),
-    .init(title: "Encrypt synced data", pane: .accounts, keywords: "sync cloud encryption"),
+    .init(title: "Collaborate on new designs", pane: .accounts, keywords: "sync cloud encryption encrypt collaboration comments readable share"),
     .init(title: "Include archived designs", pane: .accounts, keywords: "cloud archive"),
     .init(title: "Assets", pane: .accounts, keywords: "sync cloud library fonts images"),
     .init(title: "Recovery key", pane: .accounts, keywords: "sync"),
@@ -191,6 +191,7 @@ private struct GeneralSettings: View {
     @AppStorage("orbStyle") private var orbStyle = "rubik"
     @State private var orbPreviewStart = Date()
     @AppStorage("launchPage") private var launchPage = "home"
+    @AppStorage("autoHideSidebar") private var autoHideSidebar = false
     @AppStorage("autoRefreshLimits") private var autoRefresh = true
 
     var body: some View {
@@ -240,6 +241,7 @@ private struct GeneralSettings: View {
                 Toggle("Animate new messages", isOn: $animateMessages)
             }
             Section("Startup") {
+                Toggle("Hide the sidebar while a design is open", isOn: $autoHideSidebar)
                 Picker("Open on launch", selection: $launchPage) {
                     Text("Home").tag("home")
                     Text("Last design").tag("last")

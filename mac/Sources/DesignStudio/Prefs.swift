@@ -64,7 +64,7 @@ enum Prefs {
     static var skillsEnabled: Bool { bool("skillsEnabled", true) }         // let Claude read skill folders for new designs
     static var disabledSkills: Set<String> { Set((d.string(forKey: "disabledSkills") ?? "").split(separator: ",").map(String.init)) }
 
-    static let allKeys = ["showSplash", "accentHex", "theme", "orbStyle", "launchPage", "autoRefreshLimits", "finishSound", "failSound", "alertOnQuestion", "alertNotifications", "soundOnlyInBackground", "designInstructions", "systemInstructions",
+    static let allKeys = ["showSplash", "accentHex", "theme", "orbStyle", "launchPage", "autoHideSidebar", "autoRefreshLimits", "finishSound", "failSound", "alertOnQuestion", "alertNotifications", "soundOnlyInBackground", "designInstructions", "systemInstructions",
                           "historyCount", "allowExternal", "defaultDevice", "showDeviceSwitch", "tweaksEnabled", "hiddenDevices", "livePreview", "livePreviewInterval", "keepVersions",
                           "model", "effort", "systemModel", "systemEffort",
                           "basePrompt", "reviewDirections", "autoFixErrors", "verifyMode", "webTools", "bashTools", "askQuestions", "askPermissions", "autoCompact", "autoCompactAt", "skillsEnabled", "disabledSkills", "exportScale", "exportFPS", "videoResolution", "videoQuality", "videoCodec", "videoLoops", "gifResolution", "gifFPS", "gifLoopForever",

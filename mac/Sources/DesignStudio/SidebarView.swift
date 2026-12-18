@@ -191,13 +191,18 @@ struct SidebarView: View {
             }
         }
         .toolbar {
+          if !model.sidebarHidden {
+            ToolbarItem { SidebarToggleButton() }
+            if #available(macOS 26.0, *) { ToolbarSpacer(.fixed) }   // splits the glass pill in two
             ToolbarItemGroup {
                 Button { model.openGallery() } label: { Label("Library", systemImage: "square.grid.2x2") }
                     .help("Designs & design systems (⇧⌘D)")
                 Button { model.homeDraft = ""; model.goHome() } label: { Label("New Design", systemImage: "square.and.pencil") }
                     .help("New design (⌘N)")
             }
+          }
         }
+        .toolbar(removing: .sidebarToggle)   // replaced by SidebarToggleButton, so it can sit in the same group
         .alert("New Project", isPresented: $newFolder) {
             TextField("Name", text: $newFolderTitle)
             Button("Create") { model.createFolder(named: newFolderTitle, adding: newFolderFor) }
@@ -327,6 +332,10 @@ struct SidebarView: View {
                                 .help("Designing…")
                         } else if let e = model.exports[p.id] {
                             ExportSpinner(text: e) { model.cancelExport(p.id) }
+                        } else if SyncEngine.shared.enabled, SyncEngine.shared.collaborates(p) {
+                            Image(systemName: "person.2.fill").font(.system(size: 10)).foregroundStyle(.tertiary)
+                                .frame(width: 16, height: 16)
+                                .help("Collaborating: readable on one-auth.net")
                         }
                     }
                     .padding(.leading, indent ? 28 : 0).padding(.trailing, indent ? 12 : 0).padding(.vertical, indent ? 4 : 0)
@@ -348,6 +357,19 @@ struct SidebarView: View {
                     .contextMenu {
                         Button("Rename") { startRename(p) }
                         Button("Duplicate") { model.duplicate(p.id) }
+                        Divider()
+                        Button("Share on One-Auth…") { model.shareOnWeb(p.id) }
+                            .disabled(!SyncEngine.shared.enabled)
+                        Menu("Privacy in the Cloud") {
+                            Button { model.setCollab(p.id, false) } label: {
+                                if SyncEngine.shared.collaborates(p) { Text("Private: encrypted") } else { Label("Private: encrypted", systemImage: "checkmark") }
+                            }
+                            Button { model.setCollab(p.id, true) } label: {
+                                if SyncEngine.shared.collaborates(p) { Label("Collaborate: readable on One-Auth", systemImage: "checkmark") } else { Text("Collaborate: readable on One-Auth") }
+                            }
+                        }
+                        .disabled(!SyncEngine.shared.enabled)
+                        Divider()
                         Menu("Move to Project") {
                             ForEach(model.folders) { f in
                                 Button { model.move(p.id, to: f.id) } label: {

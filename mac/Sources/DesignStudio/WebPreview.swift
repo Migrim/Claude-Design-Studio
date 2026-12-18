@@ -608,6 +608,8 @@ struct WebPreview: NSViewRepresentable {
             ucc.add(context.coordinator, name: "ldsText")
             ucc.addUserScript(WKUserScript(source: commentJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
             ucc.add(context.coordinator, name: "ldsComment")
+            ucc.addUserScript(WKUserScript(source: peerJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+            ucc.add(context.coordinator, name: "ldsPeer")
             ucc.add(context.coordinator, name: "ldsDeck")
             ucc.add(context.coordinator, name: "ldsMotion")
             ucc.addUserScript(WKUserScript(source: perfJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -715,6 +717,7 @@ struct WebPreview: NSViewRepresentable {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsErr")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsText")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsComment")
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsPeer")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsDeck")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ldsMotion")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "lds3d")
@@ -1010,6 +1013,10 @@ struct WebPreview: NSViewRepresentable {
             if message.name == "ldsText" {
                 guard let d = message.body as? [String: Any], let old = d["old"] as? String, let new = d["new"] as? String else { return }
                 if onTextEdit?(old, new) != true { web?.evaluateJavaScript("window.__ldsTextRevert && window.__ldsTextRevert()") }
+                return
+            }
+            if message.name == "ldsPeer" {
+                if let d = message.body as? [String: Any] { LocalPointer.set(d) }
                 return
             }
             if message.name == "ldsComment" {

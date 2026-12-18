@@ -1,7 +1,7 @@
 import SwiftUI
 
 // Requests typed on one-auth.net, run by Claude Code on this Mac. Off unless the user turns it on, and only
-// for designs synced unencrypted. The app asks the server for work; nothing connects into the Mac.
+// for designs set to collaborate. The app asks the server for work; nothing connects into the Mac.
 // What such a request may do is set in `AppModel.runRemote`.
 
 @MainActor
@@ -28,7 +28,7 @@ final class RemotePrompts {
 
     private var allowed: Bool {
         let sync = SyncEngine.shared
-        return enabled && sync.enabled && !sync.paused && !sync.encrypt && !sync.needsKey && OneAuthAccount.shared.isSignedIn
+        return enabled && sync.enabled && !sync.paused && sync.anyCollab && !sync.needsKey && OneAuthAccount.shared.isSignedIn
     }
 
     func start() {
@@ -41,7 +41,7 @@ final class RemotePrompts {
             while !Task.isCancelled {
                 guard let self else { return }
                 if allowed { await poll(); online = true }
-                else if online { await goOffline(); online = false }   // e.g. encryption was turned back on
+                else if online { await goOffline(); online = false }   // e.g. collaboration was turned off
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -100,6 +100,7 @@ final class RemotePrompts {
             guard let model = SyncEngine.shared.model else { throw ClaudeError(message: "Design Studio isn't ready yet.") }
             await SyncEngine.shared.syncAndWait()   // edits made on the website first
             guard allowed else { throw ClaudeError(message: "Remote prompts were turned off.") }
+            guard SyncEngine.shared.collaborates(id: pid) else { throw ClaudeError(message: "This design isn\u{2019}t set to collaborate.") }
             guard !cancelled else { throw ClaudeError(message: "Stopped.") }
             let version = try await model.runRemote(pid, String(prompt.prefix(4000)), selection: picked?.0, page: picked?.page)
             await SyncEngine.shared.syncAndWait()
@@ -132,7 +133,7 @@ struct RemotePromptsToggle: View {
         .confirmationDialog("Allow remote prompts?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Allow") { remote.enabled = true }
         } message: {
-            Text("Anyone signed in to your One-Auth account can then have Claude change your designs on this Mac, using your Claude plan. It can only read and edit the design\u{2019}s own files. Works only while designs sync unencrypted.")
+            Text("Anyone signed in to your One-Auth account can then have Claude change your designs on this Mac, using your Claude plan. It can only read and edit the design\u{2019}s own files. Works only for designs set to collaborate.")
         }
     }
 }

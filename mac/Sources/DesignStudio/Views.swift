@@ -24,12 +24,14 @@ struct ContentView: View {
                     sidebar
                 } detail: {
                     detail
+                        .toolbar { if model.sidebarHidden { ToolbarItem(placement: .navigation) { SidebarToggleButton() } } }
                         .overlay(alignment: .top) { Divider() }   // the line under the toolbar, also in full screen where the system draws none
                         .overlay { remoteCover }
                 }
             }
         }
         .frame(minWidth: 980, minHeight: 620)
+        .modifier(SidebarAutoHide(columns: $columns))
         // The animation lives inside the overlay so it only animates the toast. On the root it also animated the
         // split-view swap (3 → 2 columns) when the open design was deleted, which broke the sidebar's titlebar inset.
         .overlay(alignment: .bottom) {
@@ -86,3 +88,59 @@ struct ContentView: View {
     }
 }
 
+
+
+/// Collapses the sidebar while a design is open (Settings → General) and brings it back on Start and Library.
+private struct SidebarAutoHide: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @AppStorage("autoHideSidebar") private var autoHide = false
+    @Binding var columns: NavigationSplitViewVisibility
+
+    func body(content: Content) -> some View {
+        let open = model.project != nil
+        content
+            .onChange(of: open) { _, isOpen in
+                if autoHide { columns = isOpen ? .doubleColumn : .all }
+            }
+            .background(SidebarWatcher { model.sidebarHidden = $0 })
+    }
+}
+
+
+/// Reports whether the window's sidebar is collapsed, however that happened (the system toggle doesn't always
+/// update the split view's visibility binding). The split view is rebuilt when a design opens, so it is looked up each time.
+private struct SidebarWatcher: NSViewRepresentable {
+    var changed: (Bool) -> Void
+
+    func makeNSView(context: Context) -> NSView { Probe(changed: changed) }
+    func updateNSView(_ nsView: NSView, context: Context) { (nsView as? Probe)?.changed = changed }
+
+    private final class Probe: NSView {
+        var changed: (Bool) -> Void
+        private var timer: Timer?
+        private var last: Bool?
+        init(changed: @escaping (Bool) -> Void) { self.changed = changed; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            timer?.invalidate()
+            guard window != nil else { return }
+            timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.check() }
+            }
+        }
+
+        private func split(in v: NSView) -> NSSplitViewController? {
+            if let sv = v as? NSSplitView, let c = sv.delegate as? NSSplitViewController { return c }
+            for s in v.subviews { if let c = split(in: s) { return c } }
+            return nil
+        }
+
+        private func check() {
+            guard let root = window?.contentView, let item = split(in: root)?.splitViewItems.first else { return }
+            let hidden = item.isCollapsed
+            if hidden != last { last = hidden; changed(hidden) }
+        }
+    }
+}

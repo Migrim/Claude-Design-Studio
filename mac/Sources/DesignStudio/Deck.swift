@@ -683,9 +683,16 @@ final class Presenter: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var closed = false
     private var keyMonitor: Any?
 
-    static func start(html: String, at slide: Int, onExit: @escaping (Int) -> Void) {
+    private var design: String?
+    private let token = UUID()
+
+    static func start(html: String, at slide: Int, design: String? = nil, onExit: @escaping (Int) -> Void) {
         current?.stop()
         let p = Presenter(html: html, at: slide, onExit: onExit)
+        if let design {
+            p.design = design
+            PresentingState.shared.begin(design, token: p.token, front: { [weak p] in p?.window.makeKeyAndOrderFront(nil) }, stop: { [weak p] in p?.stop() })
+        }
         current = p
     }
 
@@ -733,6 +740,7 @@ final class Presenter: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         window.orderOut(nil)
         window.contentView = nil
         if Presenter.current === self { Presenter.current = nil }
+        if let design { PresentingState.shared.end(design, token: token); self.design = nil }
         onExit(index)
     }
 

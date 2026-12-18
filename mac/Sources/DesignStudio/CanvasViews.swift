@@ -83,6 +83,8 @@ struct CanvasView: View {
                 .padding(40)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DotGrid())
+            } else if model.presentedElsewhere, let id = model.selectedID {
+                PresentingHold(id: id)
             } else if model.holdsPreview {
                 OptimizeHold()
             } else if model.isDeck {
@@ -187,7 +189,9 @@ struct CanvasView: View {
                 }
                 .padding(.bottom, 22)
             }
-            if model.editingText {
+            if model.isGeneratingHere && (model.editingText || model.isEditMode) {
+                ModeHint(text: "Editing unlocks when Claude finishes. Comments work now.", symbol: "lock")
+            } else if model.editingText {
                 ModeHint(text: "Click any text to edit it", symbol: "character.cursor.ibeam")
             }
             if model.inspecting && model.pickingExport {
@@ -221,7 +225,7 @@ extension CanvasView {
                    zoom: zoom, scaleOnly: model.isPrint,
                    scrollKey: "\(model.selectedID ?? "")|\(model.currentPage ?? "")",
                    scheme: model.previewScheme,
-                   commenting: model.commenting && !model.isGeneratingHere,
+                   commenting: model.commenting,   // notes don't touch the design's files, so they work while Claude is writing
                    pins: model.commentPins,
                    onComment: { ev in
                        switch ev {
@@ -269,6 +273,7 @@ extension CanvasView {
             if model.shows3D && model.three.animated && (model.project?.ownKind == .shader3D || model.isEditMode) { ThreeTimeline().padding(.bottom, 16) }
         }
         .overlay(alignment: .top) { PerfBanner() }
+        .task(id: model.selectedID) { await model.runPeers() }
         .overlay(alignment: .topLeading) {
             // Native comment box anchored at the click point (CSS px × page zoom = points).
             if let d = model.commentDraft {

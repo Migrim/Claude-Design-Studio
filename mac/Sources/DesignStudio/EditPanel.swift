@@ -95,6 +95,17 @@ private struct ElementInspector: View {
 
     private var isFlexOrGrid: Bool { let d = model.elementValue("display"); return d.contains("flex") || d.contains("grid") }
 
+    /// An element's tag in words, for the "Ask Claude…" hint (a bare "ol" or "li" means nothing to most people).
+    static func plainName(_ tag: String) -> String {
+        let t = tag.lowercased()
+        let names = ["ol": "list", "ul": "list", "li": "list item", "p": "paragraph", "a": "link", "img": "image", "svg": "graphic",
+                     "button": "button", "nav": "navigation", "header": "header", "footer": "footer", "section": "section",
+                     "div": "block", "span": "text", "form": "form", "input": "field", "table": "table", "video": "video",
+                     "figure": "figure", "blockquote": "quote", "label": "label", "main": "page", "article": "article"]
+        if t.count == 2, t.hasPrefix("h"), t.last?.isNumber == true { return "heading" }
+        return names[t] ?? "element"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Header: what is selected, select parent, deselect.
@@ -286,7 +297,7 @@ private struct ElementInspector: View {
             // Ask Claude about this element (the answer appears in the chat). Images can be attached or dropped.
             VStack(alignment: .leading, spacing: 8) {
                 if !model.attachments.isEmpty { AttachmentChips() }
-                TextField("Ask Claude to change this \(sel.tag)…", text: $ask, axis: .vertical)
+                TextField("Ask Claude to change this \(Self.plainName(sel.tag))…", text: $ask, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 14))
                     .lineLimit(1...4)

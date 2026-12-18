@@ -22,6 +22,7 @@ struct ChatColumn: View {
             }
         }
         .toolbar {
+            if model.sidebarHidden { ToolbarItemGroup(placement: .navigation) { SidebarToggleButton(); GoToMenu() } }
             if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
             ToolbarItem {
                 AccentSegmented(selection: $model.leftPanel, items: [
@@ -511,5 +512,42 @@ struct ToolsMenu: View {
         }
         .buttonStyle(.plain)
         .help(title).accessibilityLabel(title)
+    }
+}
+
+
+/// Stands in for the sidebar's Library and Start buttons while the sidebar is hidden.
+struct GoToMenu: View {
+    @Environment(AppModel.self) private var model
+    @State private var open = false
+
+    var body: some View {
+        Button { open.toggle() } label: { Label("Go to", systemImage: "square.grid.2x2") }
+            .help("Start or Library")
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 2) {
+                    row("Start", "square.and.pencil") { model.homeDraft = ""; model.goHome() }
+                    row("Library", "square.grid.2x2") { model.openGallery() }
+                }
+                .padding(6).frame(width: 150)
+            }
+    }
+
+    private func row(_ title: String, _ icon: String, _ go: @escaping () -> Void) -> some View {
+        Button { open = false; go() } label: {
+            Label(title, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).padding(.horizontal, 8).padding(.vertical, 5)
+    }
+}
+
+
+/// Our own sidebar toggle (the system one can't share a group with other buttons).
+struct SidebarToggleButton: View {
+    var body: some View {
+        Button { NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil) } label: {
+            Label("Sidebar", systemImage: "sidebar.left")
+        }
+        .help("Show or hide the sidebar (⌥⌘S)")
     }
 }

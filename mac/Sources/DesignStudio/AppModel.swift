@@ -133,7 +133,7 @@ final class AppModel {
             editArmed = false
             if leftPanel != .comments { commenting = false; commentDraft = nil }
             // Opening the Comments panel goes straight into comment mode (there's no separate Add button).
-            else if oldValue != .comments, project?.versions.isEmpty == false, !isGeneratingHere { commenting = true }
+            else if oldValue != .comments, project?.versions.isEmpty == false { commenting = true }
         }
     }
 
@@ -371,6 +371,8 @@ final class AppModel {
     /// An optimize run is working on the open design.
     var isOptimizingHere: Bool { live?.optimizing == true }
     /// The open design is held back (not loaded) so a heavy page can't freeze or crash the app.
+    /// The design is on show in a window of its own: the canvas steps aside (see `PresentingState`).
+    var presentedElsewhere: Bool { PresentingState.shared.isPresenting(selectedID) }
     var holdsPreview: Bool {
         guard let id = selectedID, currentHTML != nil, openFile == nil else { return false }
         return isOptimizingHere || (heavyDesigns.contains(id) && !openedAnyway.contains(id))
@@ -798,6 +800,8 @@ final class AppModel {
 
     enum Page: Equatable { case home, gallery, systems, assets, system(String), component(String) }
     var page: Page = .home
+    /// The sidebar is collapsed; the toolbar then offers Library and Start in one popover.
+    var sidebarHidden = false
 
     func goHome() { select(nil); page = .home }
     func openGallery() { select(nil); page = .gallery }
@@ -2648,7 +2652,7 @@ final class AppModel {
         guard isDeck, let html = currentRenderedHTML else { return }
         commenting = false; inspecting = false; measuring = false; editingText = false
         let pid = selectedID
-        Presenter.start(html: html, at: fromStart ? 0 : deckSlide) { [weak self] last in
+        Presenter.start(html: html, at: fromStart ? 0 : deckSlide, design: pid) { [weak self] last in
             guard let self, self.selectedID == pid else { return }
             self.goToSlide(last)
         }
@@ -2687,7 +2691,7 @@ final class AppModel {
         saveDirectEdits()
         guard let p = project, currentHTML != nil else { return }
         let pid = p.id
-        PreviewWindow.open(title: p.name, fullscreen: fullscreen, size: size) { [weak self] page in self?.presentedHTML(pid, page: page) }
+        PreviewWindow.open(title: p.name, fullscreen: fullscreen, size: size, design: pid) { [weak self] page in self?.presentedHTML(pid, page: page) }
     }
 
     /// What a presentation window shows: what the canvas does while the design is open, else its newest state.

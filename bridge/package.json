@@ -1,0 +1,10 @@
+{
+  "name": "design-studio-bridge",
+  "version": "0.1.0",
+  "description": "Runs Claude Code on your machine for requests typed in the Design Studio web editor at one-auth.net.",
+  "type": "module",
+  "bin": { "design-studio-bridge": "src/cli.js" },
+  "engines": { "node": ">=18" },
+  "scripts": { "start": "node src/cli.js", "test": "node --test test/*.test.js" },
+  "license": "MIT"
+}

@@ -16,6 +16,17 @@ struct DesignComment: Codable, Hashable, Identifiable {
     var at: Double
     var version: Int? = nil        // version number it was made on
     var resolvedIn: Int? = nil     // version number that applied it (nil = open)
+    // Kept on one-auth.net too, for designs that sync unreadable-free (see CommentSync.swift).
+    var remote: Int? = nil         // the thread's id on the server
+    var author: String? = nil      // who wrote it, when it came from the website
+    var replies: [CommentReply]? = nil
+    var remoteResolved: Bool? = nil   // what the server had at the last sync
+}
+
+struct CommentReply: Codable, Hashable {
+    var author: String
+    var text: String
+    var at: Double
 }
 
 /// A comment pin drawn in the preview.
@@ -279,6 +290,7 @@ extension AppModel {
                               slideTitle: isDeck ? deckSlides[safe: deckSlide]?.title : nil,
                               at: Date().timeIntervalSince1970 * 1000, version: currentVersionNumber)
         updateComments { $0.append(c) }
+        kickCommentSync()
         focusedComment = nil
         if send && !isGenerating { applyComments([c.id]); return }
         if leftPanel != .comments { leftPanel = .comments; commenting = true }
@@ -288,19 +300,29 @@ extension AppModel {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         updateComments { list in if let i = list.firstIndex(where: { $0.id == id }) { list[i].text = t } }
+        kickCommentSync()
     }
 
     func deleteComment(_ id: String) {
         if focusedComment == id { focusedComment = nil }
+        deleteRemoteComments(project?.comments?.filter { $0.id == id }.compactMap(\.remote) ?? [])
         updateComments { $0.removeAll { $0.id == id } }
     }
 
     func reopenComment(_ id: String) {
         updateComments { list in if let i = list.firstIndex(where: { $0.id == id }) { list[i].resolvedIn = nil } }
+        kickCommentSync()
     }
 
-    func clearResolvedComments() { updateComments { $0.removeAll { $0.resolvedIn != nil } } }
-    func clearOpenComments() { focusedComment = nil; updateComments { $0.removeAll { $0.resolvedIn == nil } } }
+    func clearResolvedComments() {
+        deleteRemoteComments(project?.comments?.filter { $0.resolvedIn != nil }.compactMap(\.remote) ?? [])
+        updateComments { $0.removeAll { $0.resolvedIn != nil } }
+    }
+    func clearOpenComments() {
+        focusedComment = nil
+        deleteRemoteComments(project?.comments?.filter { $0.resolvedIn == nil }.compactMap(\.remote) ?? [])
+        updateComments { $0.removeAll { $0.resolvedIn == nil } }
+    }
 
     /// Selects a comment (its pin is highlighted; Apply sends just this one). Selecting it again deselects it.
     func toggleCommentSelection(_ id: String) {
@@ -422,6 +444,12 @@ struct CommentsPanel: View {
             }
         }
         .background(Color(nsColor: .controlBackgroundColor))
+        .task(id: model.selectedID) {   // comments from the website arrive while this panel is open
+            while !Task.isCancelled {
+                await model.syncComments()
+                try? await Task.sleep(for: .seconds(8))
+            }
+        }
         .onChange(of: resolved.isEmpty) { _, none in if none { tab = "open" } }
         .confirmationDialog("Delete all \(open.count) open comments?", isPresented: $confirmClear) {
             Button("Delete Comments", role: .destructive) { model.clearOpenComments() }
@@ -585,6 +613,7 @@ struct CommentRow: View {
                     Text(comment.label).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                     if let where_ = location { Text("· \(where_)").font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1) }
+                    if let who = comment.author { Text("· \(who)").font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1) }
                 }
                 if editing {
                     TextField("Comment", text: $draft, axis: .vertical)
@@ -606,6 +635,14 @@ struct CommentRow: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(number == nil ? .secondary : .primary)
                         .fixedSize(horizontal: false, vertical: true)
+                    ForEach(Array((comment.replies ?? []).enumerated()), id: \.offset) { _, r in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(r.author).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+                            Text(r.text).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.leading, 8)
+                        .overlay(alignment: .leading) { Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 2) }
+                    }
                     if let v = comment.resolvedIn {
                         Text("Applied in version \(v)").font(.system(size: 10.5)).foregroundStyle(.tertiary)
                     }

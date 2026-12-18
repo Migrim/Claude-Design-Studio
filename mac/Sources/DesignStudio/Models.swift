@@ -243,6 +243,9 @@ struct Project: Codable, Identifiable, Hashable {
     var folderID: String? = nil
     /// A kind of prototype chosen on Home (see `DesignPreset`): Claude is told to use its skill.
     var preset: String? = nil
+    /// Collaboration: true = kept readable in the cloud, so people it is shared with can preview, comment and edit it
+    /// on one-auth.net. nil = follows the account default (Settings → Account & Sync). Everything else is encrypted.
+    var collab: Bool? = nil
 
     var isArchived: Bool { archivedAt != nil }
 

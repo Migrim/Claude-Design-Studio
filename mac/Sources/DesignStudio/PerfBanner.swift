@@ -36,6 +36,28 @@ struct PerfBanner: View {
 }
 
 /// Stands in for the preview while a design is optimized, or when it is too heavy to open without asking.
+/// In place of the canvas while the design is presented in another window.
+struct PresentingHold: View {
+    let id: String
+    @State private var state = PresentingState.shared
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "play.rectangle.on.rectangle").font(.system(size: 28)).foregroundStyle(.tertiary)
+            Text("Presenting in another window").font(.system(size: 15, weight: .semibold))
+            Text("The design here is paused until you close it.").font(.system(size: 12.5)).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button("Show Window") { state.front(id) }.buttonStyle(.borderedProminent)
+                Button("Stop Presenting") { state.stopAll(id) }
+            }
+            .padding(.top, 4)
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DotGrid())
+    }
+}
+
 struct OptimizeHold: View {
     @Environment(AppModel.self) private var model
 

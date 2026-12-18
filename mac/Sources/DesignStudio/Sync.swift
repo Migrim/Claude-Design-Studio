@@ -246,7 +246,7 @@ final class SyncEngine {
             else { Task { await syncNow() } }
         }
     }
-    /// Off: designs are uploaded readable, for previewing and editing on one-auth.net.
+    /// The account default for designs without their own choice: off = readable, for collaborating on one-auth.net.
     var encrypt: Bool = UserDefaults.standard.object(forKey: "syncEncrypt") as? Bool ?? true {
         didSet {
             guard encrypt != oldValue else { return }
@@ -257,8 +257,27 @@ final class SyncEngine {
             if enabled { Task { await syncNow() } }
         }
     }
-    /// Readable designs show their names on the website anyway.
-    private var sendNames: Bool { shareNames || !encrypt }
+    /// Library assets: off = encrypted end to end, on = readable, so collaborators on one-auth.net can see them.
+    var assetsReadable: Bool = UserDefaults.standard.bool(forKey: "syncAssetsReadable") {
+        didSet {
+            guard assetsReadable != oldValue else { return }
+            UserDefaults.standard.set(assetsReadable, forKey: "syncAssetsReadable")
+            if enabled { Task { await syncNow() } }
+        }
+    }
+    /// Collaborating designs show their names on the website anyway (see `collaborates`).
+    private var sendNames: Bool { shareNames }
+    /// Whether a design is kept readable in the cloud for collaboration. Its own choice, else the account default.
+    /// Everything else is encrypted end to end; assets have their own choice (`assetsReadable`).
+    func collaborates(_ p: Project) -> Bool { p.collab ?? !encrypt }
+    func collaborates(id: String) -> Bool { model?.projects.first { $0.id == id }.map(collaborates) ?? false }
+    /// Some design is set up for collaboration (so the live features have something to do).
+    /// "None", "2 designs" … for the status line.
+    var collabSummary: String {
+        let n = model?.projects.filter { collaborates($0) }.count ?? 0
+        return n == 0 ? "None" : "\(n) design\(n == 1 ? "" : "s")"
+    }
+    var anyCollab: Bool { model?.projects.contains { collaborates($0) } ?? false }
     /// Opt-in: also send each design's title, unencrypted, so the One-Auth website can list designs by name.
     var shareNames: Bool = UserDefaults.standard.bool(forKey: "syncShareNames") {
         didSet {
@@ -571,7 +590,7 @@ final class SyncEngine {
                 notice = summary.conflicts > 0
                     ? "\(summary.conflicts) design\(summary.conflicts == 1 ? " was" : "s were") changed on two devices. Both versions were kept; look for “conflict copy”."
                     : summary.refused > 0
-                    ? "Skipped \(summary.refused) unencrypted design\(summary.refused == 1 ? "" : "s"). Turn off encryption to sync \(summary.refused == 1 ? "it" : "them")."
+                    ? "Skipped \(summary.refused) design\(summary.refused == 1 ? "" : "s") the cloud holds unencrypted. Turn on Collaborate for \(summary.refused == 1 ? "it" : "them") to sync."
                     : tooBigNotice
                 if summary.changedLocal.isEmpty == false || summary.removedLocal.isEmpty == false {
                     model?.syncApplied(changed: summary.changedLocal, removed: summary.removedLocal)
@@ -611,12 +630,13 @@ final class SyncEngine {
                         ifMatch: String?) async throws -> Upload {
         guard let canon = SyncCodec.canonical(p) else { return .skipped }
         if tooBig[p.id]?.hash == hash { return .skipped }
-        let plain = !encrypt
+        let plain = collaborates(p)
         let blob = plain ? try SyncCrypto.readable(canon) : try SyncCrypto.seal(canon, id: p.id, key: key)
         if let max = usage?.maxFile, max > 0, blob.count > max { tooBig[p.id] = (hash, p.name); return .skipped }
         var headers: [String: String] = [:]
         if let ifMatch { headers["If-Match"] = "\"\(ifMatch)\"" } else { headers["If-None-Match"] = "*" }
-        if sendNames { headers["X-Design-Name"] = Self.encodedTitle(p.name) }
+        if sendNames || plain { headers["X-Design-Name"] = Self.encodedTitle(p.name) }
+        let wasPlain = state.records[p.id]?.plain == true
         let r: SyncAPI.Response
         do { r = try await SyncAPI.send("PUT", "api/v1/sync/projects/\(p.id)", body: blob, headers: headers) }
         catch let e as OneAuthAPI.Failure where e.reason == "network" && blob.count > 4_000_000 {
@@ -630,6 +650,11 @@ final class SyncEngine {
             state.records[p.id] = SyncRecord(remoteSha: j["sha256"] as? String ?? "", remoteVersion: j["version"] as? Int ?? 0,
                                              localHash: hash, mtime: mtime, size: size, plain: plain)
             tooBig[p.id] = nil
+            // No longer collaborating: take its title off the website too, unless the user chose to show names.
+            if !plain, !sendNames, wasPlain {
+                let body = try? JSONSerialization.data(withJSONObject: ["name": NSNull()])
+                _ = try? await SyncAPI.send("PUT", "api/v1/sync/projects/\(p.id)/meta", body: body, headers: ["Content-Type": "application/json"])
+            }
             state.save()   // at once: a later failure in this pass must not forget it (that caused conflict copies)
             return .ok
         case 409, 428: return .conflict
@@ -652,7 +677,7 @@ final class SyncEngine {
     private func syncNames(known: Set<String>) async throws {
         for id in state.records.keys.sorted() where known.contains(id) {
             guard let p = Store.load(id) else { continue }
-            let title: Any = sendNames ? p.name : NSNull()
+            let title: Any = sendNames || collaborates(p) ? p.name : NSNull()
             let body = try JSONSerialization.data(withJSONObject: ["name": title])
             let r = try await SyncAPI.send("PUT", "api/v1/sync/projects/\(id)/meta", body: body, headers: ["Content-Type": "application/json"])
             if r.status == 405 || (r.status == 404 && r.reason == nil) {   // an older server without this endpoint
@@ -667,11 +692,11 @@ final class SyncEngine {
         let r = try await SyncAPI.send("GET", "api/v1/sync/projects/\(id)")
         try r.require()
         let plain = SyncCrypto.isReadable(r.data)
-        // With encryption on, only accept readable data for designs this Mac itself uploaded that way: otherwise
-        // the server could slip in content of its own.
-        if plain, encrypt, state.records[id]?.plain != true { throw SyncCrypto.Failure(errorDescription: "unencrypted") }
         do {
             let p = try SyncCodec.unpack(r.data, id: id, key: key)
+            // Readable data is only accepted for designs that collaborate (or that this Mac itself uploaded that way):
+            // otherwise the server could slip in content of its own.
+            if plain, !collaborates(p), state.records[id]?.plain != true { throw SyncCrypto.Failure(errorDescription: "unencrypted") }
             return (p, SyncCodec.hash(r.data), r.version ?? 0, plain)
         } catch let e as SyncCrypto.Failure where e.errorDescription == "wrong_key" {
             needsKey = true
@@ -682,7 +707,7 @@ final class SyncEngine {
     /// Writes a downloaded design and records it as in sync.
     private func apply(_ p: Project, sha: String, version: Int, plain: Bool) {
         // Still to be re-uploaded if encryption was switched and this copy is in the old form.
-        let reseal = state.records[p.id]?.reseal == true && plain == encrypt
+        let reseal = plain != collaborates(p)
         if reseal { rerun = true }
         Store.save(p)
         let s = stamp(p.id)
@@ -784,6 +809,7 @@ final class SyncEngine {
                                 apply(p, sha: sha, version: v, plain: plain); summary.changedLocal.append(id)
                             } else if rec.reseal == true {
                                 guard !storageFull, let p = project() else { continue }
+                                if rec.plain == collaborates(p) { state.records[id]?.reseal = nil; continue }   // already in the right form
                                 if try await upload(p, hash: hash, mtime: mtime, size: size, key: key, ifMatch: rec.remoteSha) == .conflict { rerun = true }
                             } else if rec.mtime != mtime || rec.size != size {
                                 state.records[id]?.mtime = mtime; state.records[id]?.size = size
@@ -793,8 +819,8 @@ final class SyncEngine {
                             let (theirs, sha, v, plain) = try await download(id, key: key)
                             if SyncCodec.canonical(theirs).map(SyncCodec.hash) == hash {
                                 state.records[id] = SyncRecord(remoteSha: sha, remoteVersion: v, localHash: hash, mtime: mtime, size: size, plain: plain,
-                                                               reseal: plain == encrypt ? true : nil)
-                                if plain == encrypt { rerun = true }
+                                                               reseal: plain != collaborates(theirs) ? true : nil)
+                                if plain != collaborates(theirs) { rerun = true }
                             } else if let p = project() {
                                 try await resolveConflict(local: p, hash: hash, mtime: mtime, size: size, remote: live, key: key, summary: &summary)
                             }
@@ -845,7 +871,7 @@ final class SyncEngine {
     /// Uploads one asset. False = not stored this time (too big, or changed meanwhile: the next pass retries).
     private func uploadAsset(_ a: LibraryAsset, canon: Data, hash: String, key: SymmetricKey, ifMatch: String?) async throws -> Bool {
         let rid = a.remoteID
-        let plain = !encrypt
+        let plain = assetsReadable
         let blob = plain ? try SyncCrypto.readable(canon) : try SyncCrypto.seal(canon, id: rid, key: key)
         if let max = usage?.maxFile, max > 0, blob.count > max {
             model?.assets.syncIssues[a.id] = "Too big for your plan's sync limit (\(max / 1_000_000) MB per file)."
@@ -873,7 +899,7 @@ final class SyncEngine {
         let r = try await SyncAPI.send("GET", "api/v1/sync/projects/\(rid)")
         try r.require()
         let plain = SyncCrypto.isReadable(r.data)
-        if plain, encrypt, state.assets?[rid]?.plain != true { return nil }   // see `download`
+        if plain, !assetsReadable, state.assets?[rid]?.plain != true { return nil }   // see `download`
         do { return (try unpackAsset(r.data, id: rid, key: key), SyncCodec.hash(r.data), r.version ?? 0, plain) }
         catch let e as SyncCrypto.Failure where e.errorDescription == "wrong_key" {
             needsKey = true
@@ -940,6 +966,7 @@ final class SyncEngine {
                             else { try await send(ifMatch: d.sha) }
                         } else if localChanged { try await send(ifMatch: rec.remoteSha) }
                         else if remoteChanged, let d = try await downloadAsset(rid, key: key) { try take(d.wire, d.sha, d.version, d.plain, rid: rid) }
+                        else if (rec.plain == true) != assetsReadable { try await send(ifMatch: rec.remoteSha) }   // not in the chosen form yet: re-upload
                         else if rec.mtime != a.updatedAt || rec.size != a.size { state.assets?[rid]?.mtime = a.updatedAt; state.assets?[rid]?.size = a.size }
                     } else if let d = try await downloadAsset(rid, key: key) {   // both sides have it, never synced here
                         if d.wire.updatedAt > a.updatedAt { try take(d.wire, d.sha, d.version, d.plain, rid: rid) }
@@ -985,7 +1012,7 @@ struct SyncSettingsSection: View {
                 })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Cloud sync")
-                        Text(sync.encrypt ? "Encrypted end to end" : "Not encrypted: One-Auth can read synced designs").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        Text("Encrypted end to end, except designs you collaborate on").font(.system(size: 11.5)).foregroundStyle(.secondary)
                     }
                 }
                 .disabled(!account.isSignedIn)
@@ -1090,30 +1117,53 @@ struct SyncSettingsSection: View {
     }
 
     @ViewBuilder private var privacyRows: some View {
-        Toggle(isOn: Binding(get: { sync.encrypt }, set: { on in
-            if on { sync.encrypt = true } else { confirmDecrypt = true }
+        Toggle(isOn: Binding(get: { !sync.encrypt }, set: { on in
+            if on { confirmDecrypt = true } else { sync.encrypt = true }
         })) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Encrypt synced data")
-                Text("Turn off to preview and edit on one-auth.net.")
+                Text("Collaborate on new designs")
+                Text("Off: new designs are encrypted. You can switch single designs on or off below.")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
             }
         }
-        .confirmationDialog("Turn off encryption?", isPresented: $confirmDecrypt, titleVisibility: .visible) {
-            Button("Turn Off Encryption", role: .destructive) { sync.encrypt = false }
+        .confirmationDialog("Collaborate on new designs?", isPresented: $confirmDecrypt, titleVisibility: .visible) {
+            Button("Collaborate") { sync.encrypt = false }
         } message: {
-            Text("One-Auth will be able to read your synced designs, including their chats.")
+            Text("Designs set to collaborate are readable by One-Auth, including their chats, so people can comment and edit on one-auth.net.")
         }
-        if !sync.encrypt { RemotePromptsToggle() }
         if sync.encrypt {
             Toggle(isOn: Binding(get: { sync.shareNames }, set: { sync.shareNames = $0 })) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Show design names on one-auth.net")
-                    Text("Sends each design's title unencrypted so the website can list it.")
+                    Text("Show names of encrypted designs on one-auth.net")
+                    Text("Sends each title unencrypted so the website can list it.")
                         .font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
         }
+        Toggle(isOn: Binding(get: { sync.assetsReadable }, set: { sync.assetsReadable = $0 })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Keep assets readable")
+                Text("Off: assets are encrypted. On: One-Auth can read them, so collaborators see them.")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+        }
+        RemotePromptsToggle()
+        if let designs = sync.model?.projects, !designs.isEmpty {
+            DisclosureGroup("Designs (\(sync.collabSummary == "None" ? "all encrypted" : sync.collabSummary + " collaborating"))") {
+                ForEach(designs) { p in
+                    Toggle(isOn: Binding(get: { sync.collaborates(p) }, set: { sync.model?.setCollab(p.id, $0) })) {
+                        HStack(spacing: 8) {
+                            Image(systemName: sync.collaborates(p) ? "person.2.fill" : "lock.fill")
+                                .font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 20)
+                            Text(p.name).lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        Text("Collaborating designs sync readable and show comments and live pointers from others. Everything else is encrypted end to end.")
+            .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var actionRows: some View {
@@ -1292,7 +1342,7 @@ struct SyncInfoPopover: View {
             VStack(alignment: .leading, spacing: 5) {
                 row("Last synced", sync.lastSync?.formatted(date: .abbreviated, time: .shortened) ?? "Not yet")
                 if let u = sync.usage { row("Designs in cloud", "\(u.projects)") }
-                row("Encryption", sync.encrypt ? "End-to-end" : "Off")
+                row("Collaborating", sync.collabSummary)
                 if let u = sync.usage {
                     row("Storage", "\(SyncSettingsSection.size(u.used)) of \(SyncSettingsSection.size(u.limit))")
                     ProgressView(value: Double(min(u.used, u.limit)), total: Double(max(u.limit, 1)))

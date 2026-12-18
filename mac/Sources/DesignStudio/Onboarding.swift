@@ -388,7 +388,7 @@ private struct OneAuthCard: View {
             Divider().padding(.leading, 50)
             HStack(spacing: 12) {
                 Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 24)
-                label("Sync designs", account.isSignedIn ? "End-to-end encrypted" : "Sign in to turn on")
+                label("Sync designs", account.isSignedIn ? "Encrypted end to end" : "Sign in to turn on")
                 Spacer()
                 if sync.syncing { ProgressView().controlSize(.small) }
                 Toggle("Sync designs", isOn: Binding(get: { sync.enabled && account.isSignedIn }, set: { on in

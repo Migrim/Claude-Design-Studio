@@ -4,6 +4,27 @@ import WebKit
 /// The design in an app window of its own (not the browser), optionally full screen.
 enum PreviewSize { case standard, fill, desktop, phone }
 
+/// Which designs are being presented in a window of their own. The canvas shows a placeholder for those instead of
+/// a second live copy (two copies run animations, 3D and sound twice, and editing one while presenting the other is confusing).
+@MainActor
+@Observable
+final class PresentingState {
+    static let shared = PresentingState()
+    struct Entry { var token: UUID; var front: () -> Void; var stop: () -> Void }
+    private(set) var entries: [String: [Entry]] = [:]
+
+    func isPresenting(_ id: String?) -> Bool { id.map { !(entries[$0]?.isEmpty ?? true) } ?? false }
+    func begin(_ id: String, token: UUID, front: @escaping () -> Void, stop: @escaping () -> Void) {
+        entries[id, default: []].append(Entry(token: token, front: front, stop: stop))
+    }
+    func end(_ id: String, token: UUID) {
+        entries[id]?.removeAll { $0.token == token }
+        if entries[id]?.isEmpty == true { entries[id] = nil }
+    }
+    func front(_ id: String) { entries[id]?.last?.front() }
+    func stopAll(_ id: String) { for e in entries[id] ?? [] { e.stop() } }
+}
+
 /// Loads the design the way the canvas does (as a string on an https base, files inlined), so Three.js and models
 /// work, and follows it while Claude is still designing.
 @MainActor
@@ -18,10 +39,16 @@ final class PreviewWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
     private var html = ""
     private var stale = false
     private(set) var loads = 0
+    private var design: String?
+    private let token = UUID()
 
     @discardableResult
-    static func open(title: String, fullscreen: Bool, size: PreviewSize = .standard, source: @escaping (String?) -> String?) -> PreviewWindow {
+    static func open(title: String, fullscreen: Bool, size: PreviewSize = .standard, design: String? = nil, source: @escaping (String?) -> String?) -> PreviewWindow {
         let w = PreviewWindow(title: title, size: size, source: source)
+        if let design {
+            w.design = design
+            PresentingState.shared.begin(design, token: w.token, front: { [weak w] in w?.window.makeKeyAndOrderFront(nil) }, stop: { [weak w] in w?.close() })
+        }
         open.append(w)
         w.window.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -110,6 +137,7 @@ final class PreviewWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let design { PresentingState.shared.end(design, token: token); self.design = nil }
         window.contentView = nil
         Self.open.removeAll { $0 === self }
     }

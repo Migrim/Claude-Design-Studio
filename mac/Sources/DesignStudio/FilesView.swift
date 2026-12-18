@@ -44,7 +44,7 @@ struct FilesView: View {
                         let mark = model.hasDraft(pg.name) ? "✎" : live.contains(pg.name) ? "●" : !changed.contains(pg.name) || prev == nil ? nil : prevNames.contains(pg.name) ? "M" : "A"
                         Button { model.openCode(pg.name) } label: {
                             FileRow(name: pg.name, icon: "doc.text", tint: .orange,
-                                    detail: "\(pg.title) · \(Self.size(pg.html))", selected: current, badge: mark)
+                                    selected: current, badge: mark)
                         }
                         .buttonStyle(.plain)
                         .help(mark == "✎" ? "Unsaved edits" : mark == "M" ? "Changed in this version" : mark == "A" ? "Added in this version" : mark == "●" ? "Claude is changing this file" : pg.name)
@@ -67,7 +67,6 @@ struct FilesView: View {
                             }
                         } label: {
                             FileRow(name: (f.path as NSString).lastPathComponent, icon: Self.icon(f.path), tint: f.path == "CLAUDE.md" ? Color.appAccent : .secondary,
-                                    detail: f.path == "CLAUDE.md" ? "memory · \(Self.size(f.size))" : Self.size(f.size),
                                     selected: model.openFile?.name == f.path, badge: mark)
                         }
                         .buttonStyle(.plain)
@@ -84,8 +83,7 @@ struct FilesView: View {
                     }
                 } label: {
                     let count = pages.count + (v?.files?.count ?? 0)
-                    FileRow(name: "files", icon: "folder", tint: .secondary,
-                            detail: v.map { _ in "version \(model.currentVersionNumber) · \(count) file\(count == 1 ? "" : "s")" } ?? "")
+                    FileRow(name: "files", icon: "folder", tint: .secondary)
                 }
 
                 if let v {
@@ -97,7 +95,7 @@ struct FilesView: View {
                         HStack(spacing: 6) {
                             FileRow(name: online == 0 ? "Offline resources" : saved == 0 ? "Online resources" : "Online / offline resources",
                                     icon: online == 0 ? "wifi.slash" : "wifi", tint: online == 0 ? .green : .orange,
-                                    detail: OfflineActivity.shared.text ?? [online > 0 ? "\(online) online" : nil, saved > 0 ? "\(saved) offline" : nil].compactMap { $0 }.joined(separator: " · "))
+                                    detail: OfflineActivity.shared.text)
                             if OfflineActivity.shared.text != nil { ProgressView().controlSize(.small) }
                         }
                     }
@@ -122,7 +120,7 @@ struct FilesView: View {
                         }
                     }
                 } label: {
-                    FileRow(name: "versions", icon: "folder", tint: .secondary, detail: "\(p.versions.count)")
+                    FileRow(name: "versions", icon: "folder", tint: .secondary)
                 }
 
                 if let ds {
@@ -148,10 +146,10 @@ struct FilesView: View {
                                 .contextMenu { Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
                             }
                         } label: {
-                            FileRow(name: "assets", icon: "folder", tint: .secondary, detail: "\(ds.meta.assets.count)")
+                            FileRow(name: "assets", icon: "folder", tint: .secondary)
                         }
                     } label: {
-                        FileRow(name: "design-system", icon: "swatchpalette", tint: .secondary, detail: ds.name)
+                        FileRow(name: "design-system", icon: "swatchpalette", tint: .secondary)
                     }
                     .contextMenu {
                         Button("Open in Design System Editor") { model.openSystem(ds.id) }
@@ -196,7 +194,7 @@ struct FilesView: View {
         Button {
             model.openFile = AppModel.OpenFile(name: name, text: text, imageURL: nil, systemID: ds.id, tab: tab)
         } label: {
-            FileRow(name: name, icon: icon, tint: tint, detail: "\(text.utf8.count / 1024) KB", selected: model.openFile?.name == name)
+            FileRow(name: name, icon: icon, tint: tint, selected: model.openFile?.name == name)
         }
         .buttonStyle(.plain)
     }
@@ -295,8 +293,7 @@ struct FolderTree<Row: View>: View {
             DisclosureGroup(isExpanded: Binding(get: { open.contains(path) }, set: { if $0 { open.insert(path) } else { open.remove(path) } })) {
                 FolderTree(files: inside, prefix: path, open: $open, row: row)
             } label: {
-                FileRow(name: String(path.dropFirst(prefix.count).dropLast()), icon: "folder", tint: .secondary,
-                        detail: "\(inside.count) file\(inside.count == 1 ? "" : "s") · \(FilesView.size(inside.reduce(0) { $0 + $1.size }))")
+                FileRow(name: String(path.dropFirst(prefix.count).dropLast()), icon: "folder", tint: .secondary)
             }
         }
     }
